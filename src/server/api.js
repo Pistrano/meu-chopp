@@ -14,6 +14,10 @@
 const bcrypt = require("bcryptjs");
 const crypto = require("crypto");
 const { supabase } = require("./supabase");
+const teknisa = require("./teknisa");
+const { montarAlertas } = require("./alertas");
+const perdas = require("./perdas");
+const painel = require("./painel");
 
 const handlers = new Map();   // canal -> { fn, auth, perm }
 
@@ -22,10 +26,10 @@ const CARGO_LABEL = { admin: "Administrador", gerente: "Gerente", operador: "Ope
 /* ---------- Permissões (num lugar só) ----------
    O que cada cargo pode fazer além do dia a dia (barris, engates, transferências, histórico e relatório),
    que é de todos. As rotas pedem uma permissão com handle(canal, fn, { perm }) e as telas perguntam com MC.pode(). */
-const PERMISSOES_TODAS = ["usuarios", "unidades", "auditoria", "exportar", "catalogo:editar", "funcionarios"];
+const PERMISSOES_TODAS = ["usuarios", "unidades", "auditoria", "exportar", "catalogo:editar", "funcionarios", "vendas", "torneiras:horario"];
 const PERMISSOES = {
   admin: PERMISSOES_TODAS,
-  gerente: ["catalogo:editar", "funcionarios"],
+  gerente: ["catalogo:editar", "funcionarios", "vendas", "torneiras:horario"],
   operador: [],
 };
 const pode = (user, perm) => !!user && (PERMISSOES[user.cargo] || []).includes(perm);
@@ -61,10 +65,23 @@ const inicioDoDia = (dia) => {
   const lidoNoFuso = new Date(tsFmt.format(meiaNoiteUTC).replace(" ", "T") + "Z");
   return new Date(meiaNoiteUTC.getTime() - (lidoNoFuso - meiaNoiteUTC));
 };
+/* "AAAA-MM-DDTHH:MM" lido no fuso da operação -> instante (Date). Formato ou data inválidos -> null.
+   Usado no "Lançar com horário": a pessoa informa o dia e a hora como no relógio da loja. */
+const instanteNoFuso = (texto) => {
+  const m = /^(\d{4}-\d{2}-\d{2})[T ](\d{2}:\d{2})$/.exec(String(texto || "").trim());
+  if (!m) return null;
+  const alvo = new Date(`${m[1]}T${m[2]}:00Z`);
+  if (Number.isNaN(alvo.getTime()) || alvo.toISOString().slice(0, 16) !== `${m[1]}T${m[2]}`) return null; // 31/02, 25:00...
+  const lidoNoFuso = new Date(tsFmt.format(alvo).replace(" ", "T") + "Z");
+  return new Date(alvo.getTime() - (lidoNoFuso - alvo));
+};
 // Quem entrega os barris: aparece como origem das entradas no histórico (NOME_FORNECEDOR no .env)
 const FORNECEDOR = String(process.env.NOME_FORNECEDOR || "").trim() || "Fornecedor";
 // APP_ENV=beta marca o ambiente de testes (as telas mostram a faixa amarela). Sem APP_ENV: servidor das lojas.
 const AMBIENTE = String(process.env.APP_ENV || "").trim().toLowerCase() || null;
+// Densidade do chope (kg por litro) para converter o peso da balança em litros. Fica só aqui: vai para as telas
+// (config.densidade, para mostrar os litros enquanto a pessoa digita) e é copiada em cada pesagem gravada.
+const DENSIDADE_CHOPE = 1.01;
 const b2i = (v) => (v ? 1 : 0);
 
 class AppError extends Error {
@@ -87,7 +104,15 @@ function handle(channel, fn, { auth = true, perm = null } = {}) {
 function dbError(error, dupMsg) {
   if (!error) return;
   if (error.code === "23505") throw new AppError(dupMsg || "Já existe um registro com esse valor.");
-  if (error.code === "P0001") throw new AppError(error.message);
+  if (error.code === "P0001") {
+    // Retirada com chope que deu 0,5 L ou menos: a tela pergunta se marca o barril como vazio
+    const quase = /^QUASE_VAZIO:([\d.]+)$/.exec(error.hint || "");
+    if (quase) throw new AppError(error.message, "QUASE_VAZIO", null, { litros: Number(quase[1]) });
+    // Erro de um campo do lançamento com horário: a tela marca o campo (ret, eng, barril, torneira, funcionario)
+    const campo = /^CAMPO:(\w+)$/.exec(error.hint || "");
+    if (campo) throw new AppError(error.message, "CAMPO", null, { campo: campo[1] });
+    throw new AppError(error.message);
+  }
   console.error("[supabase]", error);
   throw new Error(error.message || "Falha no banco de dados.");
 }
@@ -353,13 +378,40 @@ const STATUS_TEXTO = {
 };
 
 /* Validade (conta a partir da chegada na loja). O sistema só avisa, nunca bloqueia.
-   Vazios e recolhidos não têm situação: o chope já saiu do barril. */
+   Engatados não têm situação (estão na câmara fria sendo consumidos), nem vazios e recolhidos (o chope já saiu
+   do barril). É a mesma regra da fn_alertas_validade, que alimenta o sino. */
 function situacaoValidade(validade, status, hoje = hojeTZ()) {
-  if (!validade || status === "esgotado" || status === "recolhido") return null;
+  if (!validade || status === "em_uso" || status === "esgotado" || status === "recolhido") return null;
   if (validade < hoje) return "vencido";
   if (validade === hoje) return "vence_hoje";
   if (validade === somaDias(hoje, 1)) return "vence_amanha";
   return "ok";
+}
+/* Litros com uma casa, como nas telas: 18.217 -> "18,2 L"; 50 -> "50 L" */
+const litrosTexto = (n) => `${Number(n).toLocaleString("pt-BR", { maximumFractionDigits: 1 })} L`;
+/* Disponível com saldo (sobrou chope de uma retirada): "Disponível · 18,2 L" ou "Disponível · ≈ 37,5 L" (estimado) */
+const situacaoTexto = (b, labels) => {
+  const base = labels[b.status] || b.status;
+  if (b.status !== "disponivel" || b.saldo_l === null || b.saldo_l === undefined) return base;
+  return `${base} · ${b.saldo_estimado ? "≈ " : ""}${litrosTexto(b.saldo_l)}`;
+};
+/* Medida de uma pesagem vinda da tela -> parâmetros das funções SQL (que fazem as contas e as conferências).
+   Balança: pesoBruto (kg, aceita vírgula), taraId (vazio = a padrão do tamanho) e, na primeira pesagem do tamanho,
+   taraNovaKg. Estimativa: nivel (100, 75, 50 ou 25). A densidade é sempre a do servidor (DENSIDADE_CHOPE). */
+function argsMedida({ metodo, pesoBruto, taraId, taraNovaKg, nivel }) {
+  const num = (v) => (v === null || v === undefined || String(v).trim() === "" ? null : Number(String(v).trim().replace(",", ".")));
+  if (metodo === "estimativa") {
+    const n = Number(nivel);
+    if (![100, 75, 50, 25].includes(n)) throw new AppError("Escolha quanto chope sobrou: cerca de 100%, 75%, 50% ou 25%.");
+    return { p_metodo: "estimativa", p_peso_bruto: null, p_tara: null, p_nivel: n, p_densidade: null, p_tara_nova: null };
+  }
+  if (metodo !== "balanca") throw new AppError("Escolha pesar na balança ou estimar sem balança.");
+  const peso = num(pesoBruto);
+  if (!(peso > 0)) throw new AppError("Informe o peso do barril na balança (kg).");
+  const tara = Number(taraId) || null;
+  const nova = tara ? null : num(taraNovaKg);
+  if (nova !== null && !(nova > 0)) throw new AppError("Informe o peso do vasilhame vazio (kg).");
+  return { p_metodo: "balanca", p_peso_bruto: peso, p_tara: tara, p_nivel: null, p_densidade: DENSIDADE_CHOPE, p_tara_nova: nova };
 }
 const MSG_SEM_TORNEIRA = "Não há torneiras disponíveis nesta unidade. Verifique as torneiras cadastradas ou libere uma torneira antes de continuar.";
 
@@ -389,7 +441,7 @@ async function getUserById(id) {
    (engates.retirado_em IS NULL). */
 // "ativos": só o engate em andamento de cada torneira (filtro retirado_em nulo em tapsOfUnit), não o histórico inteiro
 const TAPS_SELECT =
-  "id, unidade_id, numero, ativo, ativos:engates(id, barril_id, engatado_em, retirado_em, barris(codigo, estilo, chope_nome, tamanho_l, validade, status)," +
+  "id, unidade_id, numero, ativo, ativos:engates(id, barril_id, engatado_em, retirado_em, engate_lancado_em, barris(codigo, estilo, chope_nome, tamanho_l, validade, status)," +
   " usuarios!engatado_por(nome), funcionarios!engatado_func_id(nome))";
 
 function tapRow(t) {
@@ -402,7 +454,8 @@ function tapRow(t) {
     engate_id: e ? e.id : null,
     engatado_em: e ? fmtTs(e.engatado_em) : null,
     engatado_em_iso: e ? e.engatado_em : null,
-    engatado_por: e ? quemFez(e.funcionarios, e.usuarios) : null,
+    engatado_por: e ? quemFezEngate(e) : null,
+    engate_lancado: !!(e && e.engate_lancado_em), // engate lançado com horário (o cartão mostra "horário informado")
     barril_id: e ? e.barril_id : null,
     codigo: e && e.barris ? e.barris.codigo : null,
     estilo: e && e.barris ? e.barris.estilo : null,
@@ -505,6 +558,10 @@ async function funcionarioDaAcao(ctx, unitId, funcionarioId) {
 }
 // Nome de quem fez: o funcionário escolhido ou, sem funcionário, o usuário da conta (como antes)
 const quemFez = (func, usuario) => (func && func.nome) || (usuario && usuario.nome) || null;
+/* Engate e retirada lançados com horário: quem fez é só o funcionário escolhido ("Não sei" = ninguém). A conta que lançou
+   aparece à parte ("Engate lançado com horário por ..."), porque ela não fez o engate. */
+const quemFezEngate = (e) => (e.engate_lancado_em ? (e.funcionarios && e.funcionarios.nome) || null : quemFez(e.funcionarios, e.usuarios));
+const quemFezRetirada = (e) => (e.retirada_lancada_em ? (e.func_retirou && e.func_retirou.nome) || null : quemFez(e.func_retirou, e.retirou));
 
 function publicUser(u) {
   return {
@@ -522,26 +579,31 @@ function publicUser(u) {
 }
 
 /* ---------- Consulta de movimentações (usada em dashboard, histórico e CSV) ---------- */
-async function queryMovements({ unitId, q, operacao, funcionarioId, limit }) {
+/* semPesagens: o Painel não mostra as pesagens (um inventário encheria as movimentações recentes); o Histórico mostra. */
+async function queryMovements({ unitId, q, operacao, funcionarioId, limit, semPesagens = false }) {
   const unit = Number(unitId);
   let query = supabase
     .from("movimentacoes")
     .select(
-      "id, operacao, criado_em, observacao, torneira_numero, barris!inner(codigo, estilo, chope_nome), usuarios(nome), funcionarios(nome)," +
-      " origem:unidades!origem_unidade_id(nome), destino:unidades!destino_unidade_id(nome)"
+      "id, operacao, criado_em, lancado_em, observacao, torneira_numero, barris!inner(codigo, estilo, chope_nome), usuarios(nome), funcionarios(nome)," +
+      " origem:unidades!origem_unidade_id(nome), destino:unidades!destino_unidade_id(nome), pesagens(litros, metodo)"
     )
     .or(`origem_unidade_id.eq.${unit},destino_unidade_id.eq.${unit}`)
+    // Pelo horário: um engate ou uma retirada lançados com horário ficam no lugar certo da lista
+    .order("criado_em", { ascending: false })
     .order("id", { ascending: false })
     .limit(Math.min(Number(limit) || 5000, 5000));
   const termo = cleanTerm(q);
   if (termo) query = query.ilike("barris.codigo", `%${termo}%`);
   if (operacao) query = query.eq("operacao", String(operacao));
+  else if (semPesagens) query = query.neq("operacao", "pesagem");
   if (Number(funcionarioId)) query = query.eq("funcionario_id", Number(funcionarioId));
   const rows = ok(await query);
   return rows.map((m) => ({
     id: m.id,
     operacao: m.operacao,
     criado_em: fmtTs(m.criado_em),
+    lancado_em: fmtTs(m.lancado_em), // lançado com horário (o Histórico mostra "horário informado"); nulo = na hora
     observacao: m.observacao,
     torneira_numero: m.torneira_numero,
     codigo: m.barris ? m.barris.codigo : null,
@@ -552,6 +614,9 @@ async function queryMovements({ unitId, q, operacao, funcionarioId, limit }) {
     funcionario: m.funcionarios ? m.funcionarios.nome : null,
     origem: m.origem ? m.origem.nome : null,
     destino: m.destino ? m.destino.nome : null,
+    // Retirado com chope e pesagem: os litros da pesagem e se foi estimado (sem balança)
+    litros: m.pesagens ? Number(m.pesagens.litros) : null,
+    estimado: m.pesagens ? m.pesagens.metodo === "estimativa" : null,
   }));
 }
 
@@ -664,7 +729,9 @@ function registerHandlers() {
 
   // Dados do servidor que as telas usam (carregados junto com o cabeçalho).
   // Sem login (telas de entrar, primeiro acesso e configuração) devolve só o ambiente, para a faixa de testes.
-  const configDe = (ctx) => (ctx.session ? { fornecedor: FORNECEDOR, hoje: hojeTZ(), ambiente: AMBIENTE } : { ambiente: AMBIENTE });
+  const configDe = (ctx) => (ctx.session
+    ? { fornecedor: FORNECEDOR, hoje: hojeTZ(), ambiente: AMBIENTE, densidade: DENSIDADE_CHOPE }
+    : { ambiente: AMBIENTE });
   handle("config:get", (_p, ctx) => configDe(ctx), { auth: "opcional" });
 
   /* Tudo o que o cabeçalho das telas precisa numa ida só: o usuário (como auth:me), as unidades liberadas (como
@@ -721,13 +788,17 @@ function registerHandlers() {
   );
 
   handle("units:adminList", async () => {
-    const rows = await rpc("fn_unidades_resumo", {});
-    return rows.map((u) => ({ ...u, ativo: b2i(u.ativo), cnpjFormatado: formatCnpj(u.cnpj) }));
+    const [rows, codigos] = await Promise.all([
+      rpc("fn_unidades_resumo", {}),
+      supabase.from("unidades").select("id, codigo_teknisa").then((r) => ok(r)),
+    ]);
+    const codigo = new Map(codigos.map((c) => [c.id, c.codigo_teknisa]));
+    return rows.map((u) => ({ ...u, ativo: b2i(u.ativo), cnpjFormatado: formatCnpj(u.cnpj), codigo_teknisa: codigo.get(u.id) || null }));
   }, { perm: "unidades" });
 
   /* Detalhes de uma unidade + suas torneiras (tela Unidades) */
   handle("units:details", async ({ id }) => {
-    const r = await supabase.from("unidades").select("id, nome, nome_curto, razao_social, ativo, cnpj, endereco").eq("id", Number(id)).maybeSingle();
+    const r = await supabase.from("unidades").select("id, nome, nome_curto, razao_social, ativo, cnpj, endereco, codigo_teknisa").eq("id", Number(id)).maybeSingle();
     dbError(r.error);
     if (!r.data) throw new AppError("Unidade não encontrada.");
     const u = r.data;
@@ -737,6 +808,15 @@ function registerHandlers() {
   /* Razão social, nome fantasia (coluna nome: o nome mostrado no app), CNPJ e endereço são obrigatórios
      ao cadastrar e ao editar. */
   const likeEscape = (s) => s.replace(/[\\%_]/g, "\\$&");
+  /* Código da loja no sistema de caixa (opcional): o número antes do " - " na coluna Unidade do relatório de vendas (ex.: "0003") */
+  const cleanCodigoTeknisa = async (v, exceptId = 0) => {
+    const cod = String(v ?? "").trim().toUpperCase();
+    if (!cod) return null;
+    if (!/^[0-9A-Z]{1,10}$/.test(cod)) throw new AppError("O código no sistema de caixa tem só números e letras, até 10 (ex.: 0003).");
+    const outra = ok(await supabase.from("unidades").select("nome").eq("codigo_teknisa", cod).neq("id", exceptId).limit(1));
+    if (outra.length) throw new AppError(`O código ${cod} no sistema de caixa já está na unidade "${outra[0].nome}".`);
+    return cod;
+  };
   const cleanUnitData = async ({ razaoSocial, nome, nomeCurto, cnpj, endereco }, exceptId = 0) => {
     const razao = String(razaoSocial || "").trim().replace(/\s+/g, " ");
     if (razao.length < 2) throw new AppError("Informe a razão social da unidade.");
@@ -758,12 +838,13 @@ function registerHandlers() {
 
   handle("units:create", async (p, ctx) => {
     const { razao, full, short, doc, end } = await cleanUnitData(p);
+    const cod = await cleanCodigoTeknisa(p.codigoTeknisa);
     const row = ok(
-      await supabase.from("unidades").insert({ razao_social: razao, nome: full, nome_curto: short, cnpj: doc, endereco: end }).select("id").single(),
-      "Já existe uma unidade com esse nome fantasia ou CNPJ."
+      await supabase.from("unidades").insert({ razao_social: razao, nome: full, nome_curto: short, cnpj: doc, endereco: end, codigo_teknisa: cod }).select("id").single(),
+      "Já existe uma unidade com esse nome fantasia, CNPJ ou código no sistema de caixa."
     );
     esquecerUnidadesDasSessoes(); // o administrador vê todas as unidades ativas: a nova aparece já
-    await audit(ctx, "unidade_criada", `${full}, razão social ${razao} (CNPJ ${formatCnpj(doc)})`);
+    await audit(ctx, "unidade_criada", `${full}, razão social ${razao} (CNPJ ${formatCnpj(doc)})${cod ? `, código no sistema de caixa ${cod}` : ""}`);
     return { id: row.id };
   }, { perm: "unidades" });
 
@@ -772,11 +853,16 @@ function registerHandlers() {
     const ex = ok(await supabase.from("unidades").select("id").eq("id", id));
     if (!ex.length) throw new AppError("Unidade não encontrada.");
     const { razao, full, short, doc, end } = await cleanUnitData(p, id);
+    // Sem o campo no pedido (tela antiga): o código fica como está
+    const mudaCodigo = Object.prototype.hasOwnProperty.call(p, "codigoTeknisa");
+    const cod = mudaCodigo ? await cleanCodigoTeknisa(p.codigoTeknisa, id) : undefined;
     dbError(
-      (await supabase.from("unidades").update({ razao_social: razao, nome: full, nome_curto: short, cnpj: doc, endereco: end }).eq("id", id)).error,
-      "Já existe uma unidade com esse nome fantasia ou CNPJ."
+      (await supabase.from("unidades").update({
+        razao_social: razao, nome: full, nome_curto: short, cnpj: doc, endereco: end, ...(mudaCodigo ? { codigo_teknisa: cod } : {}),
+      }).eq("id", id)).error,
+      "Já existe uma unidade com esse nome fantasia, CNPJ ou código no sistema de caixa."
     );
-    await audit(ctx, "unidade_editada", `${full}, razão social ${razao} (CNPJ ${formatCnpj(doc)})`);
+    await audit(ctx, "unidade_editada", `${full}, razão social ${razao} (CNPJ ${formatCnpj(doc)})${cod ? `, código no sistema de caixa ${cod}` : ""}`);
     return true;
   }, { perm: "unidades" });
 
@@ -873,6 +959,7 @@ function registerHandlers() {
       barril: {
         id: b.id, codigo: b.codigo, estilo: b.estilo, chope_nome: b.chope_nome || null, status: b.status,
         validade: b.validade, situacao_validade: situacaoValidade(b.validade, b.status),
+        tamanho_l: b.tamanho_l, saldo_l: b.saldo_l, saldo_estimado: b.saldo_estimado,
       },
       unidade: r.data,
       torneiras,
@@ -901,7 +988,8 @@ function registerHandlers() {
         engatado_em_iso: t.engatado_em_iso,
         engatado_por: t.engatado_por,
       }));
-    return { agora: new Date().toISOString(), torneiras }; // "agora" = relógio do servidor, para o "há quanto tempo"
+    // "agora" = relógio do servidor, para o "há quanto tempo"; "fuso" = fuso da operação (o "Lançar com horário" usa)
+    return { agora: new Date().toISOString(), fuso: TZ, torneiras };
   });
 
   // Últimos 50 engates de uma torneira, do mais recente para o mais antigo
@@ -911,7 +999,8 @@ function registerHandlers() {
     const rows = ok(
       await supabase.from("engates")
         .select("id, engatado_em, retirado_em, barris(codigo, estilo, chope_nome), usuarios!engatado_por(nome)," +
-          " retirou:usuarios!retirado_por(nome), funcionarios!engatado_func_id(nome), func_retirou:funcionarios!retirado_func_id(nome)")
+          " retirou:usuarios!retirado_por(nome), funcionarios!engatado_func_id(nome), func_retirou:funcionarios!retirado_func_id(nome)," +
+          " engate_lancado_em, retirada_lancada_em, eng_lancou:usuarios!engate_lancado_por(nome), ret_lancou:usuarios!retirada_lancada_por(nome)")
         .eq("torneira_id", t.id)
         .order("engatado_em", { ascending: false })
         .order("id", { ascending: false })
@@ -928,16 +1017,73 @@ function registerHandlers() {
         engatado_em_iso: e.engatado_em,
         retirado_em: fmtTs(e.retirado_em),
         retirado_em_iso: e.retirado_em || null,
-        engatado_por: quemFez(e.funcionarios, e.usuarios),
-        retirado_por: e.retirado_em ? quemFez(e.func_retirou, e.retirou) : null,
+        engatado_por: quemFezEngate(e),
+        retirado_por: e.retirado_em ? quemFezRetirada(e) : null,
+        // Lançados com horário: quem lançou e quando (nulo = lançado na hora)
+        engate_lancado: e.engate_lancado_em ? { por: e.eng_lancou ? e.eng_lancou.nome : null, em: fmtTs(e.engate_lancado_em) } : null,
+        retirada_lancada: e.retirada_lancada_em ? { por: e.ret_lancou ? e.ret_lancou.nome : null, em: fmtTs(e.retirada_lancada_em) } : null,
       })),
     };
   });
 
-  /* ======== Catálogo de chopes e estilos ========
-     Cadastrar: qualquer usuário logado (direto do cadastro de barril).
-     Editar, desativar e apagar: permissão catalogo:editar (administrador e gerente). Apagar é só para o que foi
-     cadastrado errado: chope com barris não é apagado, e os chopes de um estilo apagado passam para outro estilo. */
+  /* Lançar com horário (administrador e gerente, permissão torneiras:horario): troca de barril, só retirada ou só
+     engate que não foram lançados na hora, gravados com o horário em que aconteceram (dia e hora no fuso da operação,
+     "AAAA-MM-DDTHH:MM"). retirada: { quando, vazio, medida } (medida como na retirada com chope: balança ou estimativa);
+     engate: { barrilId, quando }; funcionarioId: quem fez (vazio = "Não sei"). As regras (nada no futuro nem de mais de
+     30 dias, depois do engate e do último registro do barril, depois da última retirada da torneira...) ficam no banco,
+     em fn_lancamento_com_horario, numa transação só. Erro de um campo vem com code CAMPO e info.campo. */
+  handle("taps:lancarComHorario", async ({ unitId, torneiraId, tipo, retirada, engate, funcionarioId }, ctx) => {
+    const t = await loadTap(torneiraId);
+    await assertUnit(ctx, t.unidade_id);
+    if (unitId && Number(unitId) !== t.unidade_id) throw new AppError("Esta torneira não é da unidade selecionada. Atualize a tela.");
+    if (!["troca", "retirada", "engate"].includes(tipo))
+      throw new AppError("Escolha o que aconteceu: troca de barril, só retirada ou só engate.");
+    const erroCampo = (msg, campo) => new AppError(msg, "CAMPO", null, { campo });
+    const instante = (v, msg, campo) => {
+      const d = instanteNoFuso(v);
+      if (!d) throw erroCampo(msg, campo);
+      return d.toISOString();
+    };
+    const temRet = tipo !== "engate";
+    const temEng = tipo !== "retirada";
+    const ret = retirada || {};
+    const eng = engate || {};
+
+    let pRet = null;
+    let medida = { p_metodo: null, p_peso_bruto: null, p_tara: null, p_nivel: null, p_densidade: null, p_tara_nova: null };
+    if (temRet) {
+      pRet = instante(ret.quando, "Informe o dia e a hora da retirada.", "ret");
+      if (typeof ret.vazio !== "boolean") throw erroCampo("Escolha como o barril saiu: vazio ou ainda com chope.", "ret");
+      if (!ret.vazio) medida = argsMedida(ret.medida || {});
+    }
+    let barril = null;
+    let pEng = null;
+    if (temEng) {
+      if (!Number(eng.barrilId)) throw erroCampo("Escolha o barril que foi engatado.", "barril");
+      barril = await loadBarril(ctx, eng.barrilId); // acesso à unidade do barril; o banco confere que é a da torneira
+      pEng = instante(eng.quando, "Informe o dia e a hora do engate.", "eng");
+    }
+
+    const r = await rpc("fn_lancamento_com_horario", {
+      p_torneira: t.id, p_usuario: ctx.session.id, p_funcionario: Number(funcionarioId) || null, p_tipo: tipo,
+      p_ret_quando: pRet, p_ret_vazio: temRet ? ret.vazio : null, ...medida,
+      p_eng_barril: barril ? barril.id : null, p_eng_quando: pEng, p_tz: TZ,
+    });
+    // Barril vencido no dia do engate: a mesma auditoria do engate de sempre (aqui não há o que confirmar: já foi engatado)
+    if (r.engate && barril.validade && barril.validade < dayFmt.format(new Date(pEng))) {
+      const [ano, mes, dia] = barril.validade.split("-");
+      await audit(ctx, "engate_barril_vencido",
+        `Barril #${barril.codigo} (validade ${dia}/${mes}/${ano}) engatado vencido na Torneira ${r.torneira} (${r.unidade}), lançado com horário (${r.engate.quando})`);
+    }
+    return r;
+  }, { perm: "torneiras:horario" });
+
+  /* ======== Chopes, tamanhos de barril e custo por litro ========
+     O chope tem só o nome. A tabela estilos e a coluna barris.estilo ficam no banco: barris.estilo recebe o nome do
+     chope, e o barril antigo sem chope do catálogo aparece pelo estilo gravado nele.
+     Cadastrar chope: qualquer usuário logado (direto do cadastro de barril). Editar, desativar, apagar, preços e
+     tamanhos de barril: permissão catalogo:editar (administrador e gerente). Quem não tem essa permissão não recebe
+     custos em nenhuma resposta: o operador cria o chope só com o nome e ele fica "Sem preço". */
   const cleanCatalogName = (value, tipo) => {
     const nome = String(value || "").trim().replace(/\s+/g, " ");
     if (nome.length < 2 || nome.length > 60) throw new AppError(`O nome do ${tipo} deve ter de 2 a 60 caracteres.`);
@@ -951,102 +1097,280 @@ function registerHandlers() {
     const extra = igual.ativo ? "" : " (desativado). Peça a um administrador para reativá-lo";
     throw new AppError(`Já existe um ${tipo} chamado "${igual.nome}"${extra}.`);
   };
-  const loadEstilo = async (id) => {
-    const r = await supabase.from("estilos").select("*").eq("id", Number(id)).maybeSingle();
-    dbError(r.error);
-    if (!r.data) throw new AppError("Estilo não encontrado.");
-    return r.data;
-  };
   const loadChope = async (id) => {
-    const r = await supabase.from("chopes").select("*, estilos(nome)").eq("id", Number(id)).maybeSingle();
+    const r = await supabase.from("chopes").select("*").eq("id", Number(id)).maybeSingle();
     dbError(r.error);
     if (!r.data) throw new AppError("Chope não encontrado.");
     return r.data;
   };
   const wantsAll = (p, ctx) => !!p.todos && pode(ctx.session, "catalogo:editar");
 
-  // Para quem edita o catálogo, cada estilo vem com quantos chopes tem (ativos ou não): a tela usa ao apagar
-  handle("estilos:list", async (p, ctx) => {
+  /* ---------- Tamanhos de barril ----------
+     Todos os cargos veem os ativos (cadastro de barril, tara). Cadastrar, desativar e reativar: catalogo:editar.
+     Tamanho usado em barril não é apagado, só desativado: some do cadastro de barril e dos campos de preço. */
+  const loadTamanho = async (id) => {
+    const r = await supabase.from("tamanhos_barril").select("*").eq("id", Number(id)).maybeSingle();
+    dbError(r.error);
+    if (!r.data) throw new AppError("Tamanho de barril não encontrado.");
+    return r.data;
+  };
+  const tamanhosAtivos = async () =>
+    ok(await supabase.from("tamanhos_barril").select("litros").eq("ativo", true).order("litros")).map((t) => Number(t.litros));
+  // Litros: inteiro ou uma casa decimal, de mais que 0 a 200
+  const cleanLitros = (v) => {
+    const n = typeof v === "number" ? v : Number(String(v ?? "").trim().replace(",", "."));
+    if (String(v ?? "").trim() === "" || !(n > 0) || n > 200) throw new AppError("Informe os litros do barril: mais que 0 e até 200 (ex.: 40).");
+    if (Math.abs(Math.round(n * 10) - n * 10) > 1e-9) throw new AppError("Use no máximo uma casa decimal nos litros (ex.: 7,5).");
+    return Math.round(n * 10) / 10;
+  };
+  const cleanPrefixo = (v) => {
+    const p = String(v ?? "").trim().toUpperCase();
+    if (!p) return null;
+    if (!/^[A-Z0-9]{1,10}$/.test(p)) throw new AppError("O prefixo do código deve ter de 1 a 10 letras ou números, sem espaço (ex.: BA4).");
+    return p;
+  };
+  const tamanhoTexto = (t) => `Barril de ${litrosTexto(t.litros)}${t.prefixo_codigo ? ` (prefixo ${t.prefixo_codigo})` : ""}`;
+
+  // todos (só quem edita): também os desativados, com quantos barris usam cada tamanho (inclusive os recolhidos)
+  handle("tamanhos:list", async (p, ctx) => {
+    const todos = wantsAll(p || {}, ctx);
+    let query = supabase.from("tamanhos_barril").select("id, litros, prefixo_codigo, ativo").order("litros");
+    if (!todos) query = query.eq("ativo", true);
+    const rows = ok(await query).map((t) => ({ id: t.id, litros: Number(t.litros), prefixo: t.prefixo_codigo, ativo: b2i(t.ativo) }));
+    if (!todos) return rows;
+    const usos = await Promise.all(rows.map((t) =>
+      supabase.from("barris").select("id", { count: "exact", head: true }).eq("tamanho_l", t.litros)));
+    return rows.map((t, i) => { dbError(usos[i].error); return { ...t, barris: usos[i].count || 0 }; });
+  });
+
+  handle("tamanhos:create", async ({ litros, prefixo }, ctx) => {
+    const n = cleanLitros(litros);
+    const pre = cleanPrefixo(prefixo);
+    const igual = ok(await supabase.from("tamanhos_barril").select("ativo").eq("litros", n).maybeSingle());
+    const repetido = `Já existe o barril de ${litrosTexto(n)}`;
+    if (igual) throw new AppError(igual.ativo ? repetido : `${repetido} (desativado). Reative em Chopes, na seção Tamanhos de barril.`);
+    if (pre) {
+      const dono = ok(await supabase.from("tamanhos_barril").select("litros").eq("prefixo_codigo", pre).maybeSingle());
+      if (dono) throw new AppError(`O prefixo ${pre} já é do barril de ${litrosTexto(dono.litros)}.`);
+    }
+    const row = ok(await supabase.from("tamanhos_barril").insert({ litros: n, prefixo_codigo: pre, criado_por: ctx.session.id })
+      .select("id, litros, prefixo_codigo, ativo").single(), repetido);
+    await audit(ctx, "tamanho_barril_criado", tamanhoTexto(row));
+    return { id: row.id, litros: Number(row.litros), prefixo: row.prefixo_codigo, ativo: 1 };
+  }, { perm: "catalogo:editar" });
+
+  handle("tamanhos:toggle", async ({ id }, ctx) => {
+    const t = await loadTamanho(id);
+    if (t.ativo) {
+      const outros = ok(await supabase.from("tamanhos_barril").select("id").eq("ativo", true).neq("id", t.id).limit(1));
+      if (!outros.length) throw new AppError("Deixe pelo menos um tamanho de barril ativo.");
+    }
+    dbError((await supabase.from("tamanhos_barril").update({ ativo: !t.ativo }).eq("id", t.id)).error);
+    await audit(ctx, t.ativo ? "tamanho_barril_desativado" : "tamanho_barril_reativado", tamanhoTexto(t));
+    return true;
+  }, { perm: "catalogo:editar" });
+
+  /* ---------- Custo por litro do chope ----------
+     Preço único (preco_por_tamanho = false): uma linha com tamanho nulo e o custo por litro digitado.
+     Por tamanho: uma linha por tamanho com o preço do barril; custo_litro = preço ÷ litros, calculado aqui.
+     Mudar o preço grava linhas novas com a data de início; as antigas ficam (fn_custo_litro escolhe pela data). */
+  const reais = (n) => `R$ ${Number(n).toLocaleString("pt-BR", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
+  const diaBR = (dia) => dia.split("-").reverse().join("/");
+  // "300", "300,50", "1.234,56", "R$ 575,00" ou número
+  const dinheiroBR = (v) => {
+    if (typeof v === "number") return v;
+    let t = String(v ?? "").replace(/R\$|\s/g, "");
+    if (t === "") return null;
+    if (t.includes(",")) t = t.replace(/\./g, "").replace(",", ".");
+    return Number(t);
+  };
+  const vazio = (v) => v === null || v === undefined || String(v).trim() === "";
+  const cleanDinheiro = (v, oque) => {
+    const n = dinheiroBR(v);
+    if (!(n > 0) || n > 1000000) throw new AppError(`Informe ${oque} em reais (ex.: 300,00).`);
+    return Math.round(n * 100) / 100;
+  };
+  const cleanInicio = (v) => {
+    const dia = String(v || "").trim();
+    if (!dia) return hojeTZ();
+    if (!diaValido(dia)) throw new AppError("Data de início inválida.");
+    if (dia < "2020-01-01") throw new AppError("A data de início está muito no passado.");
+    if (dia > somaDias(hojeTZ(), 366)) throw new AppError("A data de início pode ser no máximo um ano à frente.");
+    return dia;
+  };
+  const mesmoTamanho = (l, tamanho) => (tamanho === null ? l.tamanho_l === null : l.tamanho_l !== null && Number(l.tamanho_l) === tamanho);
+  // Mesma regra da fn_custo_litro: entre as linhas, a de maior início até a data; sem nenhuma, a de menor início.
+  // No mesmo início, vale a gravada por último.
+  function custoVigente(linhas, dia) {
+    let ate = null;
+    let primeira = null;
+    for (const l of linhas) {
+      if (l.inicio <= dia && (!ate || l.inicio > ate.inicio || (l.inicio === ate.inicio && l.id > ate.id))) ate = l;
+      if (!primeira || l.inicio < primeira.inicio || (l.inicio === primeira.inicio && l.id > primeira.id)) primeira = l;
+    }
+    return ate || primeira;
+  }
+  /* O que vale hoje para o chope: custoLitro (preço único) ou precos (um por tamanho ativo), a faixa do custo por litro
+     e o que está sem preço (semPreco = nenhum preço; semPrecoTamanhos = tamanhos sem preço no chope por tamanho). */
+  function resumoCusto(c, linhas, tamanhos, dia) {
+    const num = (v) => (v === null || v === undefined ? null : Number(v));
+    if (!c.preco_por_tamanho) {
+      const v = custoVigente(linhas.filter((l) => l.tamanho_l === null), dia);
+      const custo = v ? num(v.custo_litro) : null;
+      return { porTamanho: false, custoLitro: custo, precos: [], min: custo, max: custo, semPreco: custo === null, semPrecoTamanhos: [] };
+    }
+    const precos = tamanhos.map((t) => {
+      const v = custoVigente(linhas.filter((l) => mesmoTamanho(l, t)), dia);
+      return { tamanho: t, precoBarril: v ? num(v.preco_barril) : null, custoLitro: v ? num(v.custo_litro) : null };
+    });
+    const valores = precos.filter((x) => x.custoLitro !== null).map((x) => x.custoLitro);
+    return {
+      porTamanho: true, custoLitro: null, precos,
+      min: valores.length ? Math.min(...valores) : null, max: valores.length ? Math.max(...valores) : null,
+      semPreco: !valores.length, semPrecoTamanhos: precos.filter((x) => x.custoLitro === null).map((x) => x.tamanho),
+    };
+  }
+  const linhasCusto = async (ids) => (ids.length
+    ? ok(await supabase.from("custos_chope").select("id, chope_id, tamanho_l, preco_barril, custo_litro, inicio").in("chope_id", ids))
+    : []);
+
+  /* Lê e confere os preços enviados (antes de gravar qualquer coisa). Retorna as linhas novas, sem o chope.
+     precoPorTamanho falso: custoLitro. Verdadeiro: precos = { "20": 300, "50": 575 } (litros -> preço do barril);
+     pelo menos um tamanho ativo preenchido, o vazio fica "Sem preço". */
+  async function lerPrecos({ precoPorTamanho, custoLitro, precos, inicio }) {
+    const porTamanho = !!precoPorTamanho;
+    const dia = cleanInicio(inicio);
+    if (!porTamanho) {
+      if (vazio(custoLitro)) throw new AppError("Informe o custo por litro (R$).");
+      return { porTamanho, dia, linhas: [{ tamanho_l: null, preco_barril: null, custo_litro: cleanDinheiro(custoLitro, "o custo por litro") }] };
+    }
+    const linhas = [];
+    for (const t of await tamanhosAtivos()) {
+      const bruto = precos && typeof precos === "object" ? precos[String(t)] : null;
+      if (vazio(bruto)) continue;
+      const preco = cleanDinheiro(bruto, `o preço do barril de ${litrosTexto(t)}`);
+      linhas.push({ tamanho_l: t, preco_barril: preco, custo_litro: Math.round((preco / t) * 10000) / 10000 });
+    }
+    if (!linhas.length) throw new AppError("Informe o preço de pelo menos um tamanho de barril.");
+    return { porTamanho, dia, linhas };
+  }
+  const precoTexto = (l) => (l.tamanho_l === null
+    ? `${reais(l.custo_litro)}/L (qualquer tamanho)`
+    : `barril de ${litrosTexto(l.tamanho_l)} ${reais(l.preco_barril)} (${reais(l.custo_litro)}/L)`);
+
+  /* Grava só o que muda na data de início (comparando com o preço que vale nessa data) e a troca entre preço único e
+     por tamanho. Auditoria "chope_preco" com o chope, os valores e o início. */
+  async function gravarPrecos(ctx, chope, lido) {
+    const antigas = await linhasCusto([chope.id]);
+    const novas = lido.linhas.filter((n) => {
+      const v = custoVigente(antigas.filter((l) => mesmoTamanho(l, n.tamanho_l)), lido.dia);
+      return !v || Number(v.custo_litro) !== n.custo_litro || (n.preco_barril !== null && Number(v.preco_barril) !== n.preco_barril);
+    });
+    const mudouModo = lido.porTamanho !== !!chope.preco_por_tamanho;
+    if (!novas.length && !mudouModo) return { gravadas: 0, mudouModo: false };
+    if (novas.length) {
+      dbError((await supabase.from("custos_chope").insert(novas.map((l) => ({
+        ...l, chope_id: chope.id, inicio: lido.dia, criado_por: ctx.session.id,
+      })))).error);
+    }
+    // Depois das linhas: se a troca de modo falhar, as linhas novas ficam sem efeito até salvar de novo
+    if (mudouModo) dbError((await supabase.from("chopes").update({ preco_por_tamanho: lido.porTamanho }).eq("id", chope.id)).error);
+    const modo = mudouModo ? (lido.porTamanho ? " · preço por tamanho do barril" : " · preço único") : "";
+    const valores = novas.length ? novas.map(precoTexto).join("; ") : "sem valor novo";
+    await audit(ctx, "chope_preco", `${chope.nome}: ${valores}${modo} · início ${diaBR(lido.dia)}`);
+    return { gravadas: novas.length, mudouModo };
+  }
+
+  /* Preço de venda por litro de cada chope nas vendas importadas desde `desde`, nas unidades liberadas para a
+     pessoa: chope_id -> { litros, valor, precoLitro }. Sem o SQL das vendas no banco: vazio. */
+  async function vendasPorLitro(ctx, desde) {
+    const ids = await allowedUnitIds(ctx);
+    if (!ids.length) return new Map();
+    const { data, error } = await supabase.rpc("fn_vendas_preco_litro", { p_unidades: ids, p_desde: desde.toISOString() });
+    if (error && error.code === "PGRST202") return new Map();
+    dbError(error);
+    return new Map((data || []).filter((v) => Number(v.litros) > 0).map((v) => [v.chope_id, {
+      litros: Number(v.litros), valor: Number(v.valor), precoLitro: Math.round((Number(v.valor) / Number(v.litros)) * 100) / 100,
+    }]));
+  }
+
+  /* Ativos por padrão (o cadastro de barril). todos: também os desativados (só quem edita).
+     custos (só quem edita): o resumo do custo por litro de cada chope e o preço de venda por litro dos últimos 30 dias
+     (vendas importadas), para a tela Chopes. */
+  handle("chopes:list", async (p, ctx) => {
+    const q = p || {};
     const editar = pode(ctx.session, "catalogo:editar");
-    let query = supabase.from("estilos").select(editar ? "id, nome, ativo, chopes(count)" : "id, nome, ativo").order("nome");
-    if (!wantsAll(p, ctx)) query = query.eq("ativo", true);
-    return ok(await query).map(({ chopes, ...e }) => ({
-      ...e, ativo: b2i(e.ativo), ...(editar ? { chopes: chopes && chopes[0] ? chopes[0].count : 0 } : {}),
+    let query = supabase.from("chopes").select("id, nome, ativo, preco_por_tamanho").order("nome");
+    if (!wantsAll(q, ctx)) query = query.eq("ativo", true);
+    const rows = ok(await query);
+    if (!editar || !q.custos) return rows.map((c) => ({ id: c.id, nome: c.nome, ativo: b2i(c.ativo) }));
+    const hoje = hojeTZ();
+    const [tamanhos, linhas, vendas] = await Promise.all([
+      tamanhosAtivos(), linhasCusto(rows.map((c) => c.id)), vendasPorLitro(ctx, inicioDoDia(somaDias(hoje, -29))),
+    ]);
+    return rows.map((c) => ({
+      id: c.id, nome: c.nome, ativo: b2i(c.ativo),
+      custo: resumoCusto(c, linhas.filter((l) => l.chope_id === c.id), tamanhos, hoje),
+      venda: vendas.get(c.id) || null,
     }));
   });
 
-  handle("estilos:create", async ({ nome }, ctx) => {
-    const n = cleanCatalogName(nome, "estilo");
-    await catalogNameTaken("estilos", "estilo", n);
-    const row = ok(await supabase.from("estilos").insert({ nome: n }).select("id, nome").single(), `Já existe um estilo chamado "${n}".`);
-    await audit(ctx, "estilo_criado", n);
-    return row;
-  });
-
-  // Renomear o estilo também atualiza barris.estilo dos barris dos chopes desse estilo
-  handle("estilos:update", async ({ id, nome }, ctx) => {
-    const e = await loadEstilo(id);
-    const n = cleanCatalogName(nome, "estilo");
-    if (n === e.nome) return true;
-    await catalogNameTaken("estilos", "estilo", n, e.id);
-    dbError((await supabase.from("estilos").update({ nome: n }).eq("id", e.id)).error, `Já existe um estilo chamado "${n}".`);
-    const chopeIds = ok(await supabase.from("chopes").select("id").eq("estilo_id", e.id)).map((c) => c.id);
-    if (chopeIds.length) dbError((await supabase.from("barris").update({ estilo: n }).in("chope_id", chopeIds)).error);
-    await audit(ctx, "estilo_editado", `${e.nome} → ${n}`);
-    return true;
-  }, { perm: "catalogo:editar" });
-
-  handle("estilos:toggle", async ({ id }, ctx) => {
-    const e = await loadEstilo(id);
-    dbError((await supabase.from("estilos").update({ ativo: !e.ativo }).eq("id", e.id)).error);
-    await audit(ctx, e.ativo ? "estilo_desativado" : "estilo_reativado", e.nome);
-    return true;
-  }, { perm: "catalogo:editar" });
-
-  // Estilo com chopes: os chopes (e os barris deles) passam para o estilo destinoId. fn_estilo_apagar: tudo ou nada.
-  handle("estilos:delete", async ({ id, destinoId }, ctx) => {
-    const e = await loadEstilo(id);
-    const r = await rpc("fn_estilo_apagar", { p_estilo: e.id, p_destino: Number(destinoId) || null });
-    const extra = r.chopes ? `: ${r.chopes} chope(s) e ${r.barris} barril(is) passaram para o estilo ${r.destino}` : "";
-    await audit(ctx, "estilo_apagado", `${r.nome}${extra}`);
-    return r;
-  }, { perm: "catalogo:editar" });
-
-  handle("chopes:list", async (p, ctx) => {
-    let query = supabase.from("chopes").select("id, nome, estilo_id, ativo, estilos(nome)").order("nome");
-    if (!wantsAll(p, ctx)) query = query.eq("ativo", true);
-    return ok(await query).map(({ estilos, ...c }) => ({ ...c, ativo: b2i(c.ativo), estilo: estilos ? estilos.nome : null }));
-  });
-
-  handle("chopes:create", async ({ nome, estiloId }, ctx) => {
-    const n = cleanCatalogName(nome, "chope");
-    if (!Number(estiloId)) throw new AppError("Escolha o estilo do chope.");
-    const e = await loadEstilo(estiloId);
-    if (!e.ativo) throw new AppError(`O estilo "${e.nome}" está desativado. Escolha outro.`);
+  // Quem edita o catálogo informa o preço junto (obrigatório). Os outros cargos criam só com o nome: os preços são ignorados.
+  handle("chopes:create", async (p, ctx) => {
+    const q = p || {};
+    const n = cleanCatalogName(q.nome, "chope");
+    const editar = pode(ctx.session, "catalogo:editar");
+    const lido = editar ? await lerPrecos(q) : null;
     await catalogNameTaken("chopes", "chope", n);
     const row = ok(
-      await supabase.from("chopes").insert({ nome: n, estilo_id: e.id }).select("id, nome, estilo_id").single(),
+      await supabase.from("chopes").insert({ nome: n, preco_por_tamanho: lido ? lido.porTamanho : false })
+        .select("id, nome, preco_por_tamanho").single(),
       `Já existe um chope chamado "${n}".`
     );
-    await audit(ctx, "chope_criado", `${n} (${e.nome})`);
-    return { ...row, estilo: e.nome };
+    await audit(ctx, "chope_criado", n);
+    if (lido) await gravarPrecos(ctx, row, lido);
+    return { id: row.id, nome: row.nome };
   });
 
-  // Editar o chope atualiza chope_nome e estilo de todos os barris desse chope
-  handle("chopes:update", async ({ id, nome, estiloId }, ctx) => {
+  /* Preços de um chope para o formulário: o que vale hoje nos dois modos (custoLitro do preço único e precos, um por
+     tamanho ativo), para a pessoa poder trocar de modo, e o histórico, do mais novo para o mais antigo. */
+  handle("chopes:custos", async ({ id }) => {
+    const c = await loadChope(id);
+    const [tamanhos, historico] = await Promise.all([
+      tamanhosAtivos(),
+      supabase.from("custos_chope").select("id, tamanho_l, preco_barril, custo_litro, inicio, criado_em, usuarios(nome)")
+        .eq("chope_id", c.id).order("inicio", { ascending: false }).order("id", { ascending: false }).then((r) => ok(r)),
+    ]);
+    const hoje = hojeTZ();
+    const unico = resumoCusto({ preco_por_tamanho: false }, historico, tamanhos, hoje);
+    const porTamanho = resumoCusto({ preco_por_tamanho: true }, historico, tamanhos, hoje);
+    return {
+      id: c.id, nome: c.nome, hoje, tamanhos, porTamanho: !!c.preco_por_tamanho,
+      custoLitro: unico.custoLitro, precos: porTamanho.precos,
+      historico: historico.map((l) => ({
+        tamanho: l.tamanho_l === null ? null : Number(l.tamanho_l),
+        precoBarril: l.preco_barril === null ? null : Number(l.preco_barril),
+        custoLitro: Number(l.custo_litro), inicio: l.inicio,
+        criadoEm: fmtTs(l.criado_em), criadoPor: l.usuarios ? l.usuarios.nome : null,
+      })),
+    };
+  }, { perm: "catalogo:editar" });
+
+  // Salvar preços: grava linhas novas, sem apagar as antigas. Dá para trocar entre preço único e por tamanho.
+  handle("chopes:precos", async (p, ctx) => {
+    const c = await loadChope((p || {}).id);
+    return gravarPrecos(ctx, c, await lerPrecos(p || {}));
+  }, { perm: "catalogo:editar" });
+
+  // Renomear o chope atualiza chope_nome e estilo de todos os barris dele (barris.estilo guarda o nome do chope)
+  handle("chopes:update", async ({ id, nome }, ctx) => {
     const c = await loadChope(id);
     const n = cleanCatalogName(nome, "chope");
-    if (!Number(estiloId)) throw new AppError("Escolha o estilo do chope.");
-    const e = await loadEstilo(estiloId);
-    if (!e.ativo && e.id !== c.estilo_id) throw new AppError(`O estilo "${e.nome}" está desativado. Escolha outro.`);
+    if (n === c.nome) return true;
     await catalogNameTaken("chopes", "chope", n, c.id);
-    dbError(
-      (await supabase.from("chopes").update({ nome: n, estilo_id: e.id }).eq("id", c.id)).error,
-      `Já existe um chope chamado "${n}".`
-    );
-    dbError((await supabase.from("barris").update({ chope_nome: n, estilo: e.nome }).eq("chope_id", c.id)).error);
-    const antes = `${c.nome} (${c.estilos ? c.estilos.nome : "?"})`;
-    await audit(ctx, "chope_editado", `${antes} → ${n} (${e.nome})`);
+    dbError((await supabase.from("chopes").update({ nome: n }).eq("id", c.id)).error, `Já existe um chope chamado "${n}".`);
+    dbError((await supabase.from("barris").update({ chope_nome: n, estilo: n }).eq("chope_id", c.id)).error);
+    await audit(ctx, "chope_editado", `${c.nome} → ${n}`);
     return true;
   }, { perm: "catalogo:editar" });
 
@@ -1057,38 +1381,41 @@ function registerHandlers() {
     return true;
   }, { perm: "catalogo:editar" });
 
-  // Só chope sem barris (fn_chope_apagar); com barris, a mensagem do banco sugere desativar ou editar
+  // Só chope sem barris (fn_chope_apagar; os preços dele vão junto); com barris, a mensagem do banco sugere desativar ou editar
   handle("chopes:delete", async ({ id }, ctx) => {
     const c = await loadChope(id);
     const r = await rpc("fn_chope_apagar", { p_chope: c.id });
-    await audit(ctx, "chope_apagado", `${r.nome} (${r.estilo || "?"})`);
-    return r;
+    await audit(ctx, "chope_apagado", r.nome);
+    return { nome: r.nome };
   }, { perm: "catalogo:editar" });
 
   /* ======== Dashboard ======== */
   /* semFuncionarios (só para quem cadastra funcionários): nome da unidade que ainda não tem nenhum funcionário ativo.
      O Painel mostra o aviso para cadastrar, senão ninguém escolhe quem fez cada ação. */
+  async function semFuncionariosDe(ctx, unit) {
+    if (!pode(ctx.session, "funcionarios")) return null;
+    const ativos = ok(await supabase.from("funcionario_unidades").select("funcionario_id, funcionarios!inner(ativo)")
+      .eq("unidade_id", unit).eq("funcionarios.ativo", true).limit(1));
+    return ativos.length ? null : ok(await supabase.from("unidades").select("nome").eq("id", unit).single()).nome;
+  }
+
+  // Painel do celular (menos de 1024 px). O do computador usa dashboard:computador, mais abaixo.
   handle("dashboard:get", async ({ unitId }, ctx) => {
     const unit = await resolveUnit(ctx, unitId);
     const stats = await rpc("fn_dashboard_stats_v2", { p_unit: unit });
-    let semFuncionarios = null;
-    if (pode(ctx.session, "funcionarios")) {
-      const ativos = ok(await supabase.from("funcionario_unidades").select("funcionario_id, funcionarios!inner(ativo)")
-        .eq("unidade_id", unit).eq("funcionarios.ativo", true).limit(1));
-      if (!ativos.length) semFuncionarios = ok(await supabase.from("unidades").select("nome").eq("id", unit).single()).nome;
-    }
-    return { stats, movimentacoes: await queryMovements({ unitId: unit, limit: 8 }), semFuncionarios };
+    const semFuncionarios = await semFuncionariosDe(ctx, unit);
+    return { stats, movimentacoes: await queryMovements({ unitId: unit, limit: 8, semPesagens: true }), semFuncionarios };
   });
 
-  /* Ordem: validade (vencidos primeiro), transferências pendentes, vazios aguardando recolhimento.
-     nivel "erro" = barril vencido (a tela destaca em vermelho). */
+  /* Alertas do sino e do "Precisa de atenção" do Painel do celular (montados em alertas.js, na ordem: validade, com os
+     vencidos primeiro; transferências pendentes; vazios aguardando recolhimento; estoque baixo).
+     nivel "erro" = barril vencido ou chope sem estoque (a tela destaca em vermelho). */
   handle("alerts:list", async ({ unitId }, ctx) => {
     const unit = await resolveUnit(ctx, unitId);
-    const alerts = [];
 
-    // As quatro consultas saem juntas; os alertas são montados depois, na mesma ordem de antes
+    // As quatro consultas saem juntas; os alertas são montados depois
     const hoje = hojeTZ();
-    const [validade, pend, vazios, estoque] = await Promise.all([
+    const [validade, pendentes, vazios, estoque] = await Promise.all([
       rpc("fn_alertas_validade", { p_unit: unit, p_hoje: hoje }),
       supabase.from("transferencias")
         .select("id, origem_id, destino_id, barris(codigo), origem:unidades!origem_id(nome), destino:unidades!destino_id(nome)")
@@ -1104,43 +1431,7 @@ function registerHandlers() {
         .limit(5000)
         .then((r) => ok(r)),
     ]);
-    validade.forEach((b) => {
-      const quem = `Barril #${b.codigo}${b.chope ? ` (${b.chope})` : ""}`;
-      if (b.validade < hoje)
-        alerts.push({ nivel: "erro", texto: `${quem} venceu em ${diaMes(b.validade)}. Confira se estava na câmara fria.` });
-      else if (b.validade === hoje) alerts.push({ texto: `${quem} vence hoje.` });
-      else alerts.push({ texto: `${quem} vence amanhã (${diaMes(b.validade)}).` });
-    });
-
-    pend.forEach((t) => {
-      const codigo = t.barris ? t.barris.codigo : "?";
-      alerts.push({
-        texto:
-          t.destino_id === unit
-            ? `Barril #${codigo} vindo de ${t.origem.nome} aguardando seu recebimento.`
-            : `Barril #${codigo} aguardando confirmação de ${t.destino.nome}.`,
-      });
-    });
-
-    vazios.forEach((v) => alerts.push({ texto: `Barril #${v.codigo} vazio aguardando recolhimento há ${v.dias} dias` }));
-
-    const porChope = new Map();
-    estoque.forEach((b) => {
-      const chave = b.chope_id || `${b.chope_nome || ""}|${b.estilo || ""}`;
-      const item = porChope.get(chave) || { nome: b.chope_nome || b.estilo || "Chope", disponiveis: 0 };
-      if (b.status === "disponivel") item.disponiveis += 1;
-      porChope.set(chave, item);
-    });
-    porChope.forEach((b) => {
-      if (b.disponiveis <= 2) alerts.push({
-        nivel: b.disponiveis === 0 ? "erro" : "aviso",
-        texto: b.disponiveis === 0
-          ? `Estoque baixo: nenhum barril disponível de ${b.nome} nesta unidade.`
-          : `Estoque baixo: restam ${b.disponiveis} barris disponíveis de ${b.nome} nesta unidade.`,
-      });
-    });
-
-    return alerts;
+    return montarAlertas({ unit, hoje, validade, pendentes, vazios, estoque });
   });
 
   /* ======== Barris ======== */
@@ -1155,7 +1446,8 @@ function registerHandlers() {
     // Recolhidos já voltaram para a fábrica: só aparecem quando o filtro pede por eles
     query = status ? query.eq("status", String(status)) : query.neq("status", "recolhido");
     const termo = cleanTerm(q);
-    if (termo) query = query.or(`codigo.ilike.*${termo}*,estilo.ilike.*${termo}*,chope_nome.ilike.*${termo}*`);
+    // Código ou chope (barril antigo sem chope: o estilo gravado nele é o nome)
+    if (termo) query = query.or(`codigo.ilike.*${termo}*,chope_nome.ilike.*${termo}*,and(chope_nome.is.null,estilo.ilike.*${termo}*)`);
 
     const data = ok(await query);
     const hoje = hojeTZ();
@@ -1171,10 +1463,77 @@ function registerHandlers() {
     });
   });
 
+  /* Leitura da etiqueta (Torneiras e Transferências): o barril pelo código, em qualquer situação, para a tela dizer
+     por que não dá para usar (outra unidade, engatado, em transferência, vazio, recolhido) em vez de só "não achei".
+     codigo: o código inteiro ("BA5-2630"); numero: só os números ("2630" = todo barril cujo código termina em -2630).
+     A unidade aberta na tela (unitId) precisa estar liberada para a pessoa. Barril de unidade sem acesso: só o código e
+     o nome da unidade (acesso: false); a situação só quando ele está em transferência para uma unidade da pessoa.
+     O mesmo código pode ter ciclos antigos recolhidos: com um ciclo em andamento, os recolhidos não aparecem. */
+  const CODIGO_LIDO_RE = /^[A-Z]{1,4}\d-\d{1,6}$/;
+  handle("barris:porCodigo", async ({ unitId, codigo, numero }, ctx) => {
+    const unit = await resolveUnit(ctx, unitId);
+    const cod = String(codigo || "").trim().toUpperCase();
+    const num = String(numero || "").trim();
+    if (cod && !CODIGO_LIDO_RE.test(cod)) throw new AppError(`"${cod.slice(0, 30)}" não parece um código de barril. O formato é BA5-1234.`);
+    if (!cod && !/^\d{2,6}$/.test(num)) throw new AppError("Leia ou digite o código do barril (ex.: BA5-2630 ou só 2630).");
+    let query = supabase
+      .from("barris")
+      .select("id, codigo, chope_nome, estilo, tamanho_l, status, validade, saldo_l, saldo_estimado, unidade_id," +
+        " unidades(nome), engates(retirado_em, torneiras(numero))")
+      .order("id", { ascending: false })
+      .limit(50);
+    // Código inteiro: também o mesmo código gravado sem o hífen (cadastro digitado à mão)
+    query = cod ? query.in("codigo", [cod, cod.replace("-", "")]) : query.like("codigo", `*-${num}`);
+    const rows = ok(await query);
+
+    // Por código: o ciclo em andamento; sem nenhum, só o recolhido mais recente (as linhas vêm do mais novo)
+    const porCodigo = new Map();
+    rows.forEach((b) => porCodigo.set(b.codigo, [...(porCodigo.get(b.codigo) || []), b]));
+    const escolhidos = [];
+    porCodigo.forEach((lista) => {
+      const andamento = lista.filter((b) => b.status !== "recolhido");
+      escolhidos.push(...(andamento.length ? andamento : [lista[0]]));
+    });
+
+    // Em transferência: o destino (a tela avisa "está vindo para esta loja")
+    const emTransf = escolhidos.filter((b) => b.status === "em_transferencia").map((b) => b.id);
+    const destinos = new Map();
+    if (emTransf.length) {
+      ok(await supabase.from("transferencias").select("barril_id, destino_id, destino:unidades!destino_id(nome)")
+        .in("barril_id", emTransf).eq("status", "pendente"))
+        .forEach((t) => destinos.set(t.barril_id, { destino_id: t.destino_id, destino: t.destino ? t.destino.nome : null }));
+    }
+
+    const permitidas = await allowedUnitIds(ctx);
+    const hoje = hojeTZ();
+    return escolhidos
+      .map(({ unidades, engates, ...b }) => {
+        const unidade = unidades ? unidades.nome : null;
+        const transf = destinos.get(b.id) || null;
+        if (!permitidas.includes(b.unidade_id)) {
+          const vemParaMim = transf && permitidas.includes(transf.destino_id);
+          return { codigo: b.codigo, unidade_id: b.unidade_id, unidade, acesso: false,
+            ...(vemParaMim ? { status: b.status, ...transf } : {}) };
+        }
+        const ativo = (engates || []).find((e) => e.retirado_em === null);
+        return {
+          ...b,
+          ...(transf || {}),
+          unidade,
+          acesso: true,
+          situacao_validade: situacaoValidade(b.validade, b.status, hoje),
+          torneira_numero: ativo && ativo.torneiras ? ativo.torneiras.numero : null,
+        };
+      })
+      // A unidade aberta primeiro, depois as outras; dentro delas, pelo código
+      .sort((a, b) => (b.unidade_id === unit) - (a.unidade_id === unit) ||
+        String(a.codigo).localeCompare(String(b.codigo), "pt-BR", { numeric: true }));
+  });
+
   handle("barris:exportStock", async ({ unitId }, ctx) => {
     const unit = await resolveUnit(ctx, unitId);
     const rows = ok(await supabase.from("barris")
-      .select("codigo, chope_nome, estilo, tamanho_l, validade, status, unidades(nome_curto), engates(retirado_em, torneiras(numero))," +
+      .select("codigo, chope_nome, estilo, tamanho_l, validade, status, saldo_l, saldo_estimado, unidades(nome_curto), engates(retirado_em, torneiras(numero))," +
         " movimentacoes(id, usuarios(nome), funcionarios(nome))")
       .eq("unidade_id", unit)
       .neq("status", "recolhido")
@@ -1187,11 +1546,11 @@ function registerHandlers() {
       return `"${t.replace(/"/g, '""')}"`;
     };
     // Funcionário: quem fez a última ação do barril (a que o deixou na situação atual: recebeu, engatou, retirou ou enviou)
-    const header = ["Barril", "Chope", "Estilo", "Tamanho (L)", "Situação", "Validade", "Unidade", "Torneira", "Funcionário"];
+    const header = ["Barril", "Chope", "Tamanho (L)", "Situação", "Validade", "Unidade", "Torneira", "Funcionário"];
     const lines = rows.map((b) => {
       const engate = (b.engates || []).find((e) => e.retirado_em === null);
       const ultima = (b.movimentacoes || []).reduce((a, m) => (!a || m.id > a.id ? m : a), null);
-      return ["#" + b.codigo, b.chope_nome, b.estilo, b.tamanho_l, labels[b.status] || b.status, b.validade,
+      return ["#" + b.codigo, b.chope_nome || b.estilo, b.tamanho_l, situacaoTexto(b, labels), b.validade,
         b.unidades ? b.unidades.nome_curto : "", engate && engate.torneiras ? `Torneira ${engate.torneiras.numero}` : "",
         ultima ? quemFez(ultima.funcionarios, ultima.usuarios) : ""]
         .map(esc).join(";");
@@ -1204,9 +1563,9 @@ function registerHandlers() {
     };
   }, { perm: "exportar" });
 
-  /* Entrada do barril: chope do catálogo + validade informada (olhando a data no barril).
-     A fn_barril_entrada grava o barril (com barris.estilo = estilo do chope, usado no histórico e nas
-     transferências), a movimentação e a auditoria numa única transação. */
+  /* Entrada do barril: chope do catálogo + tamanho cadastrado e ativo + validade informada (olhando a data no barril).
+     A fn_barril_entrada confere o tamanho e grava o barril (com barris.estilo = nome do chope), a movimentação e a
+     auditoria numa única transação. */
   const DIA_RE = /^\d{4}-\d{2}-\d{2}$/;
   const diaValido = (v) => DIA_RE.test(v) && new Date(`${v}T12:00:00Z`).toISOString().slice(0, 10) === v;
 
@@ -1267,6 +1626,18 @@ function registerHandlers() {
     const b = await loadBarril(ctx, id);
     const func = await funcionarioDaAcao(ctx, b.unidade_id, funcionarioId);
     return rpc("fn_barril_esgotar", { p_barril: b.id, p_usuario: ctx.session.id, p_funcionario: func });
+  });
+
+  /* Retirada com chope: o barril sai da torneira e volta para o estoque com o que sobrou, medido na balança
+     (metodo "balanca": pesoBruto em kg e taraId; sem tara para o tamanho, taraNovaKg cadastra a primeira) ou estimado
+     (metodo "estimativa": nivel 100, 75, 50 ou 25). Sobrou 0,5 L ou menos: erro QUASE_VAZIO, nada é gravado e a tela
+     pergunta se retira como vazio (barris:empty). */
+  handle("barris:retirarComChope", async (p, ctx) => {
+    const b = await loadBarril(ctx, p.id);
+    const func = await funcionarioDaAcao(ctx, b.unidade_id, p.funcionarioId);
+    return rpc("fn_barril_retirar_com_chope", {
+      p_barril: b.id, p_usuario: ctx.session.id, p_funcionario: func, ...argsMedida(p),
+    });
   });
 
   /* Barris vazios da unidade para o recolhimento, com há quantos dias cada um está vazio */
@@ -1356,6 +1727,157 @@ function registerHandlers() {
     return rpc("fn_transferencia_cancelar", { p_id: t.id, p_usuario: ctx.session.id, p_funcionario: func });
   });
 
+  /* ======== Pesagem: taras dos vasilhames, pesagem avulsa e inventário ========
+     Todos os cargos pesam e cadastram tara. Editar, desativar e apagar tara: catalogo:editar (administrador e gerente).
+     Tara usada em pesagem não é apagada, só desativada (a pesagem guarda uma cópia do peso). */
+  const numeroBR = (v) => (v === null || v === undefined || String(v).trim() === "" ? null : Number(String(v).trim().replace(",", ".")));
+  const cleanTaraPeso = (v) => {
+    const n = numeroBR(v);
+    if (!(n > 0) || n >= 1000) throw new AppError("Informe o peso do vasilhame vazio em kg (ex.: 13,5).");
+    return Math.round(n * 100) / 100;
+  };
+  const cleanTaraDescricao = (v) => {
+    const d = String(v || "").trim().replace(/\s+/g, " ");
+    if (d.length > 80) throw new AppError("A descrição da tara deve ter até 80 caracteres.");
+    return d || null;
+  };
+  const loadTara = async (id) => {
+    const r = await supabase.from("taras").select("*, pesagens(count)").eq("id", Number(id)).maybeSingle();
+    dbError(r.error);
+    if (!r.data) throw new AppError("Tara não encontrada.");
+    const { pesagens, ...t } = r.data;
+    return { ...t, pesagens: pesagens && pesagens[0] ? pesagens[0].count : 0 };
+  };
+  const taraTexto = (t) => `Vasilhame de ${litrosTexto(t.tamanho_l)}: ${Number(t.peso_kg).toLocaleString("pt-BR")} kg${t.descricao ? ` (${t.descricao})` : ""}`;
+
+  /* Ativas por padrão (as do diálogo de pesagem, a padrão de cada tamanho primeiro). todos: também as desativadas. */
+  handle("taras:list", async ({ todos }) => {
+    let query = supabase.from("taras").select("id, tamanho_l, peso_kg, descricao, ativo, criado_em, usuarios(nome), pesagens(count)")
+      .order("tamanho_l").order("criado_em", { ascending: false }).order("id", { ascending: false });
+    if (!todos) query = query.eq("ativo", true);
+    const padrao = new Set();
+    return ok(await query).map(({ usuarios, pesagens, ...t }) => {
+      const ehPadrao = t.ativo && !padrao.has(Number(t.tamanho_l));
+      if (ehPadrao) padrao.add(Number(t.tamanho_l));
+      return {
+        ...t, tamanho_l: Number(t.tamanho_l), peso_kg: Number(t.peso_kg), ativo: b2i(t.ativo), padrao: ehPadrao,
+        criado_em: fmtTs(t.criado_em), criado_por: usuarios ? usuarios.nome : null,
+        pesagens: pesagens && pesagens[0] ? pesagens[0].count : 0,
+      };
+    });
+  });
+
+  handle("taras:create", async ({ tamanho, pesoKg, descricao }, ctx) => {
+    const tam = Number(tamanho);
+    if (!(await tamanhosAtivos()).includes(tam)) throw new AppError("Escolha um tamanho de barril cadastrado.");
+    const row = ok(await supabase.from("taras")
+      .insert({ tamanho_l: tam, peso_kg: cleanTaraPeso(pesoKg), descricao: cleanTaraDescricao(descricao), criado_por: ctx.session.id })
+      .select("id, tamanho_l, peso_kg, descricao").single());
+    await audit(ctx, "tara_cadastrada", taraTexto(row));
+    return row;
+  });
+
+  // Muda o peso e a descrição. As pesagens já feitas guardam o peso antigo (não mudam).
+  handle("taras:update", async ({ id, pesoKg, descricao }, ctx) => {
+    const t = await loadTara(id);
+    const novo = { peso_kg: cleanTaraPeso(pesoKg), descricao: cleanTaraDescricao(descricao) };
+    if (Number(t.peso_kg) === novo.peso_kg && (t.descricao || null) === novo.descricao) return true;
+    dbError((await supabase.from("taras").update(novo).eq("id", t.id)).error);
+    await audit(ctx, "tara_editada", `${taraTexto(t)} → ${Number(novo.peso_kg).toLocaleString("pt-BR")} kg${novo.descricao ? ` (${novo.descricao})` : ""}`);
+    return true;
+  }, { perm: "catalogo:editar" });
+
+  handle("taras:toggle", async ({ id }, ctx) => {
+    const t = await loadTara(id);
+    dbError((await supabase.from("taras").update({ ativo: !t.ativo }).eq("id", t.id)).error);
+    await audit(ctx, t.ativo ? "tara_desativada" : "tara_reativada", taraTexto(t));
+    return true;
+  }, { perm: "catalogo:editar" });
+
+  // Só a tara nunca usada (cadastrada errada). Usada em pesagem: desativar.
+  handle("taras:delete", async ({ id }, ctx) => {
+    const t = await loadTara(id);
+    if (t.pesagens > 0)
+      throw new AppError(`Esta tara já foi usada em ${t.pesagens} pesagem(ns) e não pode ser apagada. Desative-a para não aparecer mais.`);
+    dbError((await supabase.from("taras").delete().eq("id", t.id)).error);
+    await audit(ctx, "tara_apagada", taraTexto(t));
+    return true;
+  }, { perm: "catalogo:editar" });
+
+  /* Pesagem fora da retirada: avulsa ou de inventário (inventarioId). Barril engatado ou disponível. O status não muda;
+     o disponível passa a ter o saldo pesado. */
+  handle("pesagens:registrar", async (p, ctx) => {
+    const b = await loadBarril(ctx, p.barrilId);
+    const inventario = Number(p.inventarioId) || null;
+    const func = await funcionarioDaAcao(ctx, b.unidade_id, p.funcionarioId);
+    return rpc("fn_pesagem_registrar", {
+      p_barril: b.id, p_usuario: ctx.session.id, p_funcionario: func, ...argsMedida(p),
+      p_motivo: inventario ? "inventario" : "avulsa", p_inventario: inventario,
+    });
+  });
+
+  /* Inventário da unidade: o aberto (ou null), os barris da lista e o último concluído.
+     Lista: engatados (com a torneira) e disponíveis. precisa = engatado ou disponível com saldo (tem de pesar);
+     o disponível cheio entra como 100% ao concluir, sem pesar. pesagem = a última deste inventário. */
+  async function inventarioDaUnidade(unit) {
+    const [aberto, ultimo, barris] = await Promise.all([
+      supabase.from("inventarios").select("id, iniciado_em, usuarios(nome)").eq("unidade_id", unit).is("concluido_em", null).maybeSingle()
+        .then((r) => ok(r)),
+      supabase.from("inventarios").select("id, concluido_em").eq("unidade_id", unit).not("concluido_em", "is", null)
+        .order("concluido_em", { ascending: false }).limit(1).then((r) => ok(r)),
+      supabase.from("barris")
+        .select("id, codigo, estilo, chope_nome, tamanho_l, status, saldo_l, saldo_estimado, engates(retirado_em, torneira_numero)")
+        .eq("unidade_id", unit).in("status", ["em_uso", "disponivel"]).order("codigo").limit(2000).then((r) => ok(r)),
+    ]);
+    const pesagens = aberto
+      ? ok(await supabase.from("pesagens").select("id, barril_id, litros, metodo, criado_em, usuarios(nome), funcionarios(nome)")
+        .eq("inventario_id", aberto.id).order("id"))
+      : [];
+    const ultimaDe = new Map(pesagens.map((x) => [x.barril_id, x])); // em ordem de id: fica a última
+    const lista = barris.map(({ engates, ...b }) => {
+      const engate = (engates || []).find((e) => e.retirado_em === null);
+      const pes = ultimaDe.get(b.id);
+      return {
+        ...b,
+        tamanho_l: Number(b.tamanho_l),
+        saldo_l: b.saldo_l === null ? null : Number(b.saldo_l),
+        torneira_numero: engate ? engate.torneira_numero : null,
+        precisa: b.status === "em_uso" || b.saldo_l !== null,
+        pesagem: pes ? {
+          litros: Number(pes.litros), estimado: pes.metodo === "estimativa",
+          criado_em: fmtTs(pes.criado_em), quem: quemFez(pes.funcionarios, pes.usuarios),
+        } : null,
+      };
+    });
+    // Engatados (pela torneira), depois os disponíveis com saldo, depois os cheios
+    const ordem = (b) => (b.status === "em_uso" ? 0 : b.precisa ? 1 : 2);
+    lista.sort((a, b) => ordem(a) - ordem(b) || (a.torneira_numero || 0) - (b.torneira_numero || 0)
+      || String(a.codigo).localeCompare(String(b.codigo), "pt-BR", { numeric: true }));
+    return {
+      inventario: aberto ? { id: aberto.id, iniciado_em: fmtTs(aberto.iniciado_em), iniciado_por: aberto.usuarios ? aberto.usuarios.nome : null } : null,
+      ultimo: ultimo[0] ? { id: ultimo[0].id, concluido_em: fmtTs(ultimo[0].concluido_em) } : null,
+      barris: lista,
+    };
+  }
+
+  handle("inventarios:atual", async ({ unitId }, ctx) => inventarioDaUnidade(await resolveUnit(ctx, unitId)));
+
+  handle("inventarios:iniciar", async ({ unitId }, ctx) => {
+    const unit = await resolveUnit(ctx, unitId);
+    await rpc("fn_inventario_iniciar", { p_unidade: unit, p_usuario: ctx.session.id });
+    return inventarioDaUnidade(unit);
+  });
+
+  // Só conclui com todos os engatados e disponíveis com saldo pesados (o banco confere e lista os que faltam)
+  handle("inventarios:concluir", async ({ id, funcionarioId }, ctx) => {
+    const r = await supabase.from("inventarios").select("id, unidade_id").eq("id", Number(id)).maybeSingle();
+    dbError(r.error);
+    if (!r.data) throw new AppError("Inventário não encontrado. Atualize a tela.");
+    await assertUnit(ctx, r.data.unidade_id);
+    const func = await funcionarioDaAcao(ctx, r.data.unidade_id, funcionarioId);
+    return rpc("fn_inventario_concluir", { p_inventario: r.data.id, p_usuario: ctx.session.id, p_funcionario: func });
+  });
+
   /* ======== Histórico e relatórios ======== */
   handle("history:list", async ({ unitId, q, operacao, funcionarioId }, ctx) =>
     queryMovements({ unitId: await resolveUnit(ctx, unitId), q, operacao, funcionarioId, limit: 300 })
@@ -1363,7 +1885,10 @@ function registerHandlers() {
 
   handle("history:export", async ({ unitId, q, operacao, funcionarioId }, ctx) => {
     const rows = await queryMovements({ unitId: await resolveUnit(ctx, unitId), q, operacao, funcionarioId });
-    const labels = { entrada: "Entrada", transferencia: "Transferência", utilizacao: "Utilização", esgotado: "Vazio", recolhimento: "Recolhimento" };
+    const labels = {
+      entrada: "Entrada", transferencia: "Transferência", utilizacao: "Utilização", esgotado: "Vazio", recolhimento: "Recolhimento",
+      retirada_com_chope: "Retirado com chope", pesagem: "Pesagem",
+    };
     // Células que começam com = + - @ viram texto (evita que o Excel execute fórmulas digitadas por usuários)
     const esc = (v) => {
       let t = String(v ?? "");
@@ -1371,10 +1896,11 @@ function registerHandlers() {
       return `"${t.replace(/"/g, '""')}"`;
     };
     // Responsável = conta que estava logada; Funcionário = quem o operador escolheu na ação (vazio se ninguém foi escolhido)
-    const header = ["Data/Hora", "Barril", "Chope", "Estilo", "Operação", "Origem", "Destino", "Torneira", "Responsável", "Funcionário", "Observação"];
+    const header = ["Data/Hora", "Barril", "Chope", "Operação", "Origem", "Destino", "Torneira", "Responsável", "Funcionário", "Observação"];
     const lines = rows.map((r) =>
-      [r.criado_em, "#" + r.codigo, r.chope_nome || "", r.estilo, labels[r.operacao], r.origem || FORNECEDOR, r.destino || "",
-       r.torneira_numero ? `Torneira ${r.torneira_numero}` : "", r.usuario, r.funcionario || "", r.observacao]
+      [r.criado_em, "#" + r.codigo, r.chope_nome || r.estilo || "", labels[r.operacao], r.origem || FORNECEDOR, r.destino || "",
+       r.torneira_numero ? `Torneira ${r.torneira_numero}` : "", r.usuario, r.funcionario || "",
+       r.lancado_em ? `${r.observacao || ""} (horário informado; lançado em ${r.lancado_em})`.trim() : r.observacao]
         .map(esc)
         .join(";")
     );
@@ -1385,7 +1911,7 @@ function registerHandlers() {
     return { filename: `relatorio-movimentacoes-${dia}.csv`, csv, total: rows.length };
   }, { perm: "exportar" });
 
-  /* Relatório de barris: uso por estilo e chope num período, mais a situação agora.
+  /* Relatório de barris: uso por chope num período, mais a situação agora.
      Cada linha de barris é um ciclo (o código se repete depois do recolhimento), por isso o banco conta por barris.id.
      unidadeId vazio = todas as unidades liberadas para o usuário. */
   async function reportUnits(ctx, unidadeId) {
@@ -1423,24 +1949,9 @@ function registerHandlers() {
   const REL_NUMS = ["recebidos", "utilizados", "litros", "esvaziados", "recolhidos", "estoque", "engatados", "vazios", "em_transferencia"];
   const relNums = (src) => Object.fromEntries(REL_NUMS.map((k) => [k, Number(src ? src[k] : 0) || 0]));
 
-  // Linhas do banco (uma por chope) agrupadas por estilo; "Pilsen" de barril antigo cai no mesmo grupo do "Pilsen" do catálogo
-  function agruparPorEstilo(linhas) {
-    const grupos = new Map();
-    for (const l of linhas) {
-      const chave = l.estilo.toLocaleLowerCase("pt-BR");
-      if (!grupos.has(chave)) grupos.set(chave, { estilo: l.estilo, chopes: [], total: relNums() });
-      const g = grupos.get(chave);
-      const nums = relNums(l);
-      g.chopes.push({
-        chope: l.chope || "Chope não informado",
-        // Chave para abrir o detalhe: o chope do catálogo ou, no barril antigo, os textos gravados nele
-        chave: l.chope_id ? { chopeId: l.chope_id } : { estilo: l.estilo_chave || "", chope: l.chope_chave || "" },
-        ...nums,
-      });
-      for (const k of REL_NUMS) g.total[k] += nums[k];
-    }
-    return [...grupos.values()];
-  }
+  /* Uma linha por chope, já em ordem de nome. O banco junta o barril antigo (sem chope do catálogo) pelo nome:
+     barris.chope_nome ou, sem ele, barris.estilo. O nome da linha é a chave do detalhe. */
+  const linhasPorChope = (linhas) => linhas.map((l) => ({ chope: l.chope || "Sem nome", ...relNums(l) }));
 
   async function relatorioBarris(ctx, { unidadeId, de, ate }) {
     const periodo = reportPeriod(de, ate);
@@ -1450,7 +1961,7 @@ function registerHandlers() {
       de: periodo.de, ate: periodo.ate,
       unidade: unidade.nome, slug: unidade.slug,
       geradoEm: fmtTs(r.gerado_em),
-      grupos: agruparPorEstilo(r.linhas || []),
+      chopes: linhasPorChope(r.linhas || []),
       total: relNums(r.totais),
     };
   }
@@ -1460,12 +1971,12 @@ function registerHandlers() {
     return rel;
   });
 
-  // Barris do chope que tiveram o primeiro engate no período. engatado_por/retirado_por: o funcionário (ou o usuário).
-  async function detalheBarris(unidade, periodo, { chopeId, estilo, chope }) {
-    const id = Number(chopeId) || null;
+  // Barris do chope (nome da linha) que tiveram o primeiro engate no período. engatado_por/retirado_por: o funcionário (ou o usuário).
+  async function detalheBarris(unidade, periodo, chope) {
+    const nome = String(chope ?? "").trim();
+    if (!nome) throw new AppError("Escolha o chope.");
     const rows = await rpcRelatorio("fn_relatorio_barris_detalhe", {
-      p_unidades: unidade.ids, p_de: periodo.inicio, p_ate: periodo.fim,
-      p_chope: id, p_estilo: id ? null : String(estilo ?? "").trim(), p_chope_nome: id ? null : String(chope ?? "").trim(),
+      p_unidades: unidade.ids, p_de: periodo.inicio, p_ate: periodo.fim, p_chope: nome,
     });
     return (rows || []).map((b) => ({
       id: b.id, codigo: b.codigo, tamanho_l: b.tamanho_l, validade: b.validade,
@@ -1479,7 +1990,7 @@ function registerHandlers() {
     const { unidadeId, de, ate } = p || {};
     const periodo = reportPeriod(de, ate);
     const unidade = await reportUnits(ctx, unidadeId);
-    return detalheBarris(unidade, periodo, p || {});
+    return detalheBarris(unidade, periodo, (p || {}).chope);
   });
 
   handle("reports:barrelsExport", async (p, ctx) => {
@@ -1487,24 +1998,20 @@ function registerHandlers() {
     // Depois do resumo, os barris utilizados no período (os mesmos do detalhe de cada chope), com quem engatou e quem retirou
     const periodo = reportPeriod(rel.de, rel.ate);
     const unidade = await reportUnits(ctx, (p || {}).unidadeId);
-    const detalhes = await Promise.all(rel.grupos.flatMap((g) => g.chopes.filter((c) => c.utilizados > 0).map(async (c) =>
-      (await detalheBarris(unidade, periodo, c.chave)).map((b) => ({ ...b, estilo: g.estilo, chope: c.chope })))));
+    const detalhes = await Promise.all(rel.chopes.filter((c) => c.utilizados > 0).map(async (c) =>
+      (await detalheBarris(unidade, periodo, c.chope)).map((b) => ({ ...b, chope: c.chope }))));
     const esc = (v) => {
       let t = String(v ?? "");
       if (/^[=+\-@\t\r]/.test(t)) t = "'" + t;
       return `"${t.replace(/"/g, '""')}"`;
     };
     const num = (n) => String(n).replace(".", ","); // litros com vírgula, como o Excel em português espera
-    const linha = (estilo, chope, n) => [estilo, chope, n.recebidos, n.utilizados, num(n.litros), n.esvaziados, n.recolhidos,
+    const linha = (chope, n) => [chope, n.recebidos, n.utilizados, num(n.litros), n.esvaziados, n.recolhidos,
       n.estoque, n.engatados, n.vazios, n.em_transferencia].map(esc).join(";");
-    const header = ["Estilo", "Chope", "Recebidos", "Utilizados", "Litros utilizados", "Esvaziados", "Recolhidos",
+    const header = ["Chope", "Recebidos", "Utilizados", "Litros utilizados", "Esvaziados", "Recolhidos",
       "Em estoque agora", "Engatados agora", "Vazios aguardando recolhimento", "Em transferência agora"];
-    const lines = [];
-    for (const g of rel.grupos) {
-      for (const c of g.chopes) lines.push(linha(g.estilo, c.chope, c));
-      lines.push(linha(g.estilo, `Total ${g.estilo}`, g.total));
-    }
-    lines.push(linha("Total geral", "", rel.total));
+    const lines = rel.chopes.map((c) => linha(c.chope, c));
+    lines.push(linha("Total geral", rel.total));
     const br = (dia) => dia.split("-").reverse().join("/");
     lines.push("", ["Período", `${br(rel.de)} a ${br(rel.ate)}`].map(esc).join(";"),
       ["Unidade", rel.unidade].map(esc).join(";"),
@@ -1514,9 +2021,9 @@ function registerHandlers() {
     if (barris.length) {
       const hora = (ts) => (ts ? `${br(ts.slice(0, 10))} ${ts.slice(11, 16)}` : "");
       lines.push("", esc("Barris utilizados no período"),
-        ["Estilo", "Chope", "Barril", "Tamanho (L)", "Validade", "Engatado em", "Retirado em", "Torneira", "Unidade",
+        ["Chope", "Barril", "Tamanho (L)", "Validade", "Engatado em", "Retirado em", "Torneira", "Unidade",
           "Funcionário (engate)", "Funcionário (retirada)"].map(esc).join(";"),
-        ...barris.map((b) => [b.estilo, b.chope, "#" + b.codigo, num(b.tamanho_l), b.validade ? br(b.validade) : "",
+        ...barris.map((b) => [b.chope, "#" + b.codigo, num(b.tamanho_l), b.validade ? br(b.validade) : "",
           hora(b.engatado_em), hora(b.retirado_em), b.torneira ? `Torneira ${b.torneira}` : "", b.unidade || "",
           b.engatado_por || "", b.retirado_por || ""].map(esc).join(";")));
     }
@@ -1524,9 +2031,396 @@ function registerHandlers() {
     return {
       filename: `relatorio-barris-${rel.slug}-${rel.de}-a-${rel.ate}.csv`,
       csv: "﻿" + [header.map(esc).join(";"), ...lines].join("\r\n"),
-      total: rel.grupos.reduce((s, g) => s + g.chopes.length, 0),
+      total: rel.chopes.length,
     };
   }, { perm: "exportar" });
+
+  /* ======== Relatório de perdas (Mais > Relatório de perdas) ========
+     Saiu dos barris × vendido no caixa entre dois inventários concluídos da unidade. A conta é do banco
+     (fn_perdas_periodo; fn_perdas_periodos chama a mesma para cada par seguido de inventários).
+     Todos os cargos veem litros e %. Custo do litro, R$ e "sem preço" só para quem tem "catalogo:editar"
+     (administrador e gerente): para os outros, esses campos nem saem do servidor. Exportar CSV: só administrador. */
+  async function rpcPerdas(fn, args) {
+    const { data, error } = await supabase.rpc(fn, args);
+    if (error && error.code === "PGRST202")
+      throw new AppError("O relatório de perdas ainda não foi instalado no banco. Peça para rodar o SQL no Supabase.");
+    dbError(error);
+    return data;
+  }
+  const idInventario = (v) => { const id = Number(v); return Number.isSafeInteger(id) && id > 0 ? id : null; };
+  const veDinheiro = (ctx) => pode(ctx.session, "catalogo:editar");
+  // Quantos períodos seguidos a tela precisa: o último e até 4 anteriores (os atalhos "Entre inventários")
+  const PERDAS_ATALHOS = 5;
+
+  // Inventários concluídos da unidade (do mais novo para o mais velho), o aberto e os totais dos últimos períodos
+  handle("perdas:periodos", async (p, ctx) => {
+    const unit = await resolveUnit(ctx, (p || {}).unitId);
+    const r = await rpcPerdas("fn_perdas_periodos", { p_unidade: unit, p_limite: PERDAS_ATALHOS });
+    return perdas.montarPeriodos(r, { dinheiro: veDinheiro(ctx), fmtTs });
+  });
+
+  async function relatorioPerdas(ctx, p) {
+    const unit = await resolveUnit(ctx, p.unitId);
+    const de = idInventario(p.inventarioDe);
+    const ate = idInventario(p.inventarioAte);
+    if (!de || !ate) throw new AppError("Escolha o inventário do início e o do fim.");
+    const r = await rpcPerdas("fn_perdas_periodo", { p_unidade: unit, p_inv_de: de, p_inv_ate: ate });
+    return perdas.montarRelatorio(r, { dinheiro: veDinheiro(ctx), fmtTs });
+  }
+
+  handle("perdas:relatorio", (p, ctx) => relatorioPerdas(ctx, p || {}));
+
+  handle("perdas:csv", async (p, ctx) => {
+    const rel = await relatorioPerdas(ctx, p || {});
+    const { filename, csv } = perdas.csv(rel);
+    const quando = (ts) => (ts ? `${diaMes(ts.slice(0, 10))} ${ts.slice(11, 16)}` : "");
+    await audit(ctx, "relatorio_perdas_exportado", `${rel.unidade ? rel.unidade.nome : ""}, de ${quando(rel.de)} até ${quando(rel.ate)}`);
+    return { filename, csv, total: rel.chopes.length };
+  }, { perm: "exportar" });
+
+  /* ======== Painel do computador (1024 px ou mais) ========
+     A perda vem das mesmas funções do relatório de perdas: os 8 últimos períodos seguidos (lista e gráfico de linhas)
+     e o período escolhido por chope (inventarioId = o inventário do fim; sem ele, ou se ele não está mais entre os 8,
+     o último). Junto: o estoque por chope (regra do estoque baixo do sino), os barris no estoque, os vazios, as
+     movimentações e o aviso de funcionários, como no dashboard:get. As consultas saem juntas. Montagem em painel.js;
+     dinheiro só para quem tem "catalogo:editar". Sem o SQL do relatório de perdas, o resto do Painel continua. */
+  handle("dashboard:computador", async (p, ctx) => {
+    const { unitId, inventarioId } = p || {};
+    const unit = await resolveUnit(ctx, unitId);
+    const escolhido = idInventario(inventarioId);
+    const perdasDoPainel = async () => {
+      try {
+        const periodos = await rpcPerdas("fn_perdas_periodos", { p_unidade: unit, p_limite: painel.PAINEL_PERIODOS });
+        const lista = periodos.periodos || []; // do mais novo para o mais velho
+        const par = lista.find((x) => x.inventario_ate === escolhido) || lista[0];
+        const relatorio = par
+          ? await rpcPerdas("fn_perdas_periodo", { p_unidade: unit, p_inv_de: par.inventario_de, p_inv_ate: par.inventario_ate })
+          : null;
+        return { periodos, relatorio };
+      } catch (e) {
+        if (e instanceof AppError && /ainda não foi instalado/.test(e.message)) return { periodos: null, relatorio: null, semPerdas: e.message };
+        throw e;
+      }
+    };
+    const [perda, estoque, movimentacoes, semFuncionarios] = await Promise.all([
+      perdasDoPainel(),
+      supabase.from("barris").select("chope_id, chope_nome, estilo, status")
+        .eq("unidade_id", unit).neq("status", "recolhido").limit(5000).then((r) => ok(r)),
+      queryMovements({ unitId: unit, limit: 8, semPesagens: true }),
+      semFuncionariosDe(ctx, unit),
+    ]);
+    return painel.montarPainelComputador({ ...perda, estoque, movimentacoes, semFuncionarios }, { dinheiro: veDinheiro(ctx), fmtTs });
+  });
+
+  /* ======== Vendas (hoje só o relatório da Teknisa) ========
+     Importa o relatório "Vendas Realizadas no Período" (XLSX) com o horário de cada venda (leitura em teknisa.js).
+     Administrador e gerente (permissão "vendas"); o gerente só nas unidades dele.
+     vendas:ler lê o arquivo e devolve a prévia (nada é gravado); vendas:importar lê de novo e grava, numa transação,
+     as escolhas dos produtos (de-para em produtos_teknisa) e uma importação por unidade do arquivo. */
+  const litrosVenda = (n) => `${Number(n).toLocaleString("pt-BR", { maximumFractionDigits: 2 })} L`;
+  const periodoTexto = (de, ate) => (de === ate ? diaBR(de) : `${diaBR(de)} a ${diaBR(ate)}`);
+  const precoPorLitro = (valor, litros) => (Number(litros) > 0 ? Math.round((Number(valor) / Number(litros)) * 100) / 100 : null);
+
+  async function lerArquivoTeknisa(p) {
+    const b64 = typeof p.arquivo === "string" ? p.arquivo : "";
+    if (!b64) throw new AppError("Escolha o arquivo XLSX exportado da Teknisa.");
+    const buf = Buffer.from(b64, "base64");
+    if (buf.length > teknisa.MAX_ARQUIVO) throw new AppError("O arquivo passa de 10 MB.");
+    try {
+      return await teknisa.lerArquivo(buf, { tz: TZ });
+    } catch (err) {
+      if (err instanceof teknisa.ErroTeknisa) throw new AppError(err.message);
+      throw err;
+    }
+  }
+  const extremos = (lista) => lista.reduce((r, t) => [Math.min(r[0], t), Math.max(r[1], t)], [Infinity, -Infinity]);
+  // Todas as linhas de uma consulta, de 1000 em 1000 (o Supabase devolve no máximo 1000 por vez)
+  async function todasAsLinhas(consulta) {
+    const out = [];
+    for (let de = 0; ; de += 1000) {
+      const parte = ok(await consulta().range(de, de + 999));
+      out.push(...parte);
+      if (parte.length < 1000) return out;
+    }
+  }
+  const nomeArquivo = (p) => String(p.nome || "").replace(/[\r\n\t]/g, " ").trim().slice(0, 200) || "arquivo.xlsx";
+
+  /* Unidades do arquivo, pelo código antes do " - " ("0003 - LOJA ..." -> "0003").
+     escolhidas: { "0003": unidadeId } para código que ainda não está em nenhuma unidade (a importação grava o código).
+     acesso: a pessoa pode importar nesta unidade (o gerente, só nas dele). */
+  async function unidadesDoArquivo(ctx, itens, escolhidas) {
+    const codigos = [...new Set(itens.map((i) => i.unidade))];
+    const permitidas = await allowedUnitIds(ctx);
+    const comCodigo = ok(await supabase.from("unidades").select("id, nome, codigo_teknisa").in("codigo_teknisa", codigos));
+    const pedidas = escolhidas && typeof escolhidas === "object" ? escolhidas : {};
+    const usadas = new Set();
+    const out = [];
+    for (const codigo of codigos) {
+      const doArquivo = itens.find((i) => i.unidade === codigo);
+      const u = { codigo, nomeTeknisa: doArquivo.unidadeNome, unidadeId: null, unidadeNome: null, nova: false, acesso: false };
+      const cadastrada = comCodigo.find((x) => x.codigo_teknisa === codigo);
+      if (cadastrada) {
+        Object.assign(u, { unidadeId: cadastrada.id, unidadeNome: cadastrada.nome, acesso: permitidas.includes(cadastrada.id) });
+      } else if (Number(pedidas[codigo])) {
+        const id = Number(pedidas[codigo]);
+        if (!permitidas.includes(id)) throw new AppError("Você não tem acesso a esta unidade.", "FORBIDDEN", `unidade ${id}`);
+        const r = ok(await supabase.from("unidades").select("id, nome, codigo_teknisa").eq("id", id).maybeSingle());
+        if (!r) throw new AppError("Unidade não encontrada.");
+        if (r.codigo_teknisa) throw new AppError(`A unidade ${r.nome} já tem o código ${r.codigo_teknisa} no sistema de caixa.`);
+        if (usadas.has(id)) throw new AppError(`Escolha unidades diferentes para as lojas do arquivo (${r.nome} foi escolhida duas vezes).`);
+        Object.assign(u, { unidadeId: id, unidadeNome: r.nome, nova: true, acesso: true });
+      }
+      if (u.unidadeId) usadas.add(u.unidadeId);
+      out.push(u);
+    }
+    return out;
+  }
+
+  // Produtos do arquivo (nome normalizado), com o último código visto, a quantidade, o valor e as linhas
+  function produtosDoArquivo(itens) {
+    const mapa = new Map();
+    for (const i of itens) {
+      const p = mapa.get(i.produto) || { nome: i.produto, codigo: null, quantidade: 0, valor: 0, linhas: 0 };
+      if (i.codigoProduto) p.codigo = i.codigoProduto;
+      p.quantidade += i.quantidade;
+      p.valor += i.valor;
+      p.linhas += 1;
+      mapa.set(i.produto, p);
+    }
+    return [...mapa.values()].sort((a, b) => a.nome.localeCompare(b.nome, "pt-BR"));
+  }
+  const todosChopes = async () =>
+    ok(await supabase.from("chopes").select("id, nome, ativo").order("nome")).map((c) => ({ id: c.id, nome: c.nome, ativo: b2i(c.ativo) }));
+
+  // Volume digitado: "0,36", "0.36" ou número. Vazio: null.
+  const lerVolume = (v) => {
+    if (v === null || v === undefined || String(v).trim() === "") return null;
+    const n = typeof v === "number" ? v : Number(String(v).trim().replace(",", "."));
+    return Number.isFinite(n) ? n : NaN;
+  };
+  // Confere a escolha de um produto: não ignorado precisa de chope do catálogo e de volume (até 100 L por item)
+  function escolhaValida(nome, e, idsChopes) {
+    const ignorar = !!e.ignorar;
+    const chopeId = Number(e.chopeId) || null;
+    const volume = lerVolume(e.volume);
+    if (chopeId && !idsChopes.has(chopeId)) throw new AppError(`O chope escolhido para "${nome}" não existe mais. Escolha de novo.`);
+    if (volume !== null && !(volume > 0 && volume <= 100)) throw new AppError(`Volume inválido em "${nome}": use os litros de chope por item vendido (ex.: 0,36).`);
+    if (!ignorar && !chopeId) throw new AppError(`Escolha o chope de "${nome}" ou marque para ignorar.`);
+    if (!ignorar && volume === null) throw new AppError(`Informe o volume em litros de "${nome}" (ex.: 0,36).`);
+    return { chope_id: chopeId, volume_l: volume === null ? null : Math.round(volume * 10000) / 10000, ignorar };
+  }
+
+  // Itens que já foram importados (posições em `itens`), por unidade
+  async function itensExistentes(unidadeId, itens) {
+    if (!itens.length) return new Set();
+    const chaves = itens.map((i, n) => ({ i: n, caixa: i.caixa, nr: i.nr, linha: i.linha }));
+    return new Set(await rpc("fn_vendas_existentes", { p_unidade: unidadeId, p_chaves: chaves }));
+  }
+
+  /* Prévia. Devolve o período do arquivo, as unidades (com os totais do arquivo para conferir com o sistema de caixa), os produtos
+     (os conhecidos com o que está gravado; os novos com a sugestão) e, por unidade, grupos por produto e dia:
+     q/v/n = quantidade, valor e itens; qr/vr/nr = o que já tinha sido importado (será pulado). A tela calcula os litros. */
+  handle("vendas:ler", async (p, ctx) => {
+    const itens = await lerArquivoTeknisa(p || {});
+    const unidades = await unidadesDoArquivo(ctx, itens, (p || {}).unidades);
+    const produtos = produtosDoArquivo(itens);
+    const [chopes, salvos] = await Promise.all([
+      todosChopes(),
+      todasAsLinhas(() => supabase.from("produtos_teknisa").select("nome, chope_id, volume_l, ignorar").order("id")),
+    ]);
+    const salvo = new Map(salvos.map((r) => [r.nome, r]));
+    const ativos = chopes.filter((c) => c.ativo);
+    const indice = new Map(produtos.map((x, i) => [x.nome, i]));
+    const listaProdutos = produtos.map((x) => {
+      const s = salvo.get(x.nome);
+      const base = { nome: x.nome, codigo: x.codigo, quantidade: x.quantidade, valor: Math.round(x.valor * 100) / 100, linhas: x.linhas };
+      if (s) return { ...base, novo: false, chopeId: s.chope_id, volume: s.volume_l === null ? null : Number(s.volume_l), ignorar: !!s.ignorar, aviso: null, parecidos: [] };
+      return { ...base, novo: true, ...teknisa.sugestaoProduto(x.nome, ativos) };
+    });
+
+    const blocos = [];
+    for (const u of unidades) {
+      const daUnidade = itens.filter((i) => i.unidade === u.codigo);
+      const existentes = u.unidadeId && u.acesso ? await itensExistentes(u.unidadeId, daUnidade) : new Set();
+      const grupos = new Map();
+      daUnidade.forEach((i, n) => {
+        const k = `${indice.get(i.produto)}|${i.dia}`;
+        const g = grupos.get(k) || { p: indice.get(i.produto), dia: i.dia, q: 0, v: 0, n: 0, qr: 0, vr: 0, nr: 0 };
+        g.q += i.quantidade; g.v += i.valor; g.n += 1;
+        if (existentes.has(n)) { g.qr += i.quantidade; g.vr += i.valor; g.nr += 1; }
+        grupos.set(k, g);
+      });
+      const [primeiraU, ultimaU] = extremos(daUnidade.map((i) => i.vendidoEm.getTime()));
+      blocos.push({
+        ...u,
+        linhas: daUnidade.length,
+        quantidade: daUnidade.reduce((s, i) => s + i.quantidade, 0),
+        valor: Math.round(daUnidade.reduce((s, i) => s + i.valor, 0) * 100) / 100,
+        primeiraVenda: fmtTs(primeiraU), ultimaVenda: fmtTs(ultimaU),
+        grupos: [...grupos.values()].map((g) => ({ ...g, v: Math.round(g.v * 100) / 100, vr: Math.round(g.vr * 100) / 100 })),
+      });
+    }
+    const [t0, t1] = extremos(itens.map((i) => i.vendidoEm.getTime()));
+    const primeira = new Date(t0);
+    const ultima = new Date(t1);
+    // Unidades que podem receber um código novo: as liberadas para a pessoa, ainda sem código no sistema de caixa
+    const permitidas = await allowedUnitIds(ctx);
+    const livres = permitidas.length
+      ? ok(await supabase.from("unidades").select("id, nome").in("id", permitidas).is("codigo_teknisa", null).order("nome"))
+      : [];
+    return {
+      arquivo: nomeArquivo(p || {}),
+      primeiraVenda: fmtTs(primeira), ultimaVenda: fmtTs(ultima),
+      de: teknisa.diaNoFuso(primeira, TZ), ate: teknisa.diaNoFuso(ultima, TZ),
+      unidades: blocos, unidadesLivres: livres, produtos: listaProdutos, chopes,
+    };
+  }, { perm: "vendas" });
+
+  /* Importar: { arquivo, nome, de, ate, unidades: { codigo: unidadeId }, produtos: [{ nome, chopeId, volume, ignorar }] }.
+     Só entram os itens de chope (produto não ignorado) com o dia da venda dentro do período. */
+  handle("vendas:importar", async (p, ctx) => {
+    const q = p || {};
+    const periodo = reportPeriod(q.de, q.ate);
+    const itens = await lerArquivoTeknisa(q);
+    const unidades = await unidadesDoArquivo(ctx, itens, q.unidades);
+    const semUnidade = unidades.find((u) => !u.unidadeId);
+    if (semUnidade) throw new AppError(`Escolha a unidade da loja ${semUnidade.codigo} - ${semUnidade.nomeTeknisa}.`);
+    const lotesUnidades = unidades.filter((u) => u.acesso);
+    if (!lotesUnidades.length) throw new AppError("Você não tem acesso a nenhuma unidade deste arquivo.", "FORBIDDEN", "vendas:importar");
+
+    const chopes = await todosChopes();
+    const idsChopes = new Set(chopes.map((c) => c.id));
+    const escolhas = new Map((Array.isArray(q.produtos) ? q.produtos : [])
+      .filter((x) => x && typeof x === "object").map((x) => [teknisa.normalizar(x.nome), x]));
+    const produtos = produtosDoArquivo(itens).map((x) => {
+      const e = escolhas.get(x.nome);
+      if (!e) throw new AppError(`Falta a escolha do produto "${x.nome}". Escolha o arquivo de novo.`);
+      return { nome: x.nome, codigo: x.codigo, ...escolhaValida(x.nome, e, idsChopes) };
+    });
+    const ignorado = new Set(produtos.filter((x) => x.ignorar).map((x) => x.nome));
+    const iso = (d) => (d ? d.toISOString() : null);
+    const lotes = lotesUnidades.map((u) => {
+      const doPeriodo = itens.filter((i) => i.unidade === u.codigo && i.dia >= periodo.de && i.dia <= periodo.ate);
+      const [t0, t1] = extremos(doPeriodo.map((i) => i.vendidoEm.getTime()));
+      return {
+        unidade_id: u.unidadeId,
+        codigo_teknisa: u.nova ? u.codigo : null,
+        primeira: doPeriodo.length ? new Date(t0).toISOString() : null,
+        ultima: doPeriodo.length ? new Date(t1).toISOString() : null,
+        itens: doPeriodo.filter((i) => !ignorado.has(i.produto)).map((i) => ({
+          caixa: i.caixa, nr: i.nr, linha: i.linha, vendido_em: iso(i.vendidoEm), dt_venda: iso(i.dtVenda), comanda: iso(i.comanda),
+          modalidade: i.modalidade, produto: i.produto, quantidade: i.quantidade, valor: i.valor,
+        })),
+      };
+    });
+    const arquivo = nomeArquivo(q);
+    const r = ok(await supabase.rpc("fn_vendas_importar", {
+      p_usuario: ctx.session.id, p_arquivo: arquivo, p_de: periodo.de, p_ate: periodo.ate, p_produtos: produtos, p_lotes: lotes,
+    }), "Este código do sistema de caixa já está em outra unidade.");
+
+    const resultado = r.map((x) => {
+      const u = lotesUnidades.find((y) => y.unidadeId === Number(x.unidade_id));
+      return {
+        importacaoId: x.importacao_id, unidadeId: u.unidadeId, unidade: u.unidadeNome, codigo: u.codigo,
+        linhas: x.linhas, novas: x.novas, repetidas: x.repetidas, litros: Number(x.litros), valor: Number(x.valor),
+      };
+    });
+    for (const x of resultado) {
+      if (!x.importacaoId) continue;
+      await audit(ctx, "vendas_importadas",
+        `${x.unidade}: período ${periodoTexto(periodo.de, periodo.ate)}, ${x.novas} ${x.novas === 1 ? "item novo" : "itens novos"}, ` +
+        `${litrosVenda(x.litros)}${x.repetidas ? `, ${x.repetidas} já importado(s)` : ""} (arquivo ${arquivo})`);
+    }
+    for (const u of lotesUnidades.filter((y) => y.nova))
+      await audit(ctx, "unidade_codigo_teknisa", `${u.unidadeNome}: código no sistema de caixa ${u.codigo} (na importação de vendas)`);
+    return {
+      de: periodo.de, ate: periodo.ate, importacoes: resultado,
+      semAcesso: unidades.filter((u) => !u.acesso).map((u) => `${u.codigo} - ${u.nomeTeknisa}`),
+    };
+  }, { perm: "vendas" });
+
+  const importacaoLinha = (x) => ({
+    id: x.id, unidadeId: x.unidade_id, unidade: x.unidades ? x.unidades.nome : null, arquivo: x.arquivo_nome,
+    de: x.periodo_de, ate: x.periodo_ate, primeiraVenda: fmtTs(x.primeira_venda), ultimaVenda: fmtTs(x.ultima_venda),
+    linhas: x.linhas, novas: x.linhas_novas, repetidas: x.linhas_repetidas,
+    litros: Number(x.total_litros), valor: Number(x.total_valor), precoLitro: precoPorLitro(x.total_valor, x.total_litros),
+    criadoEm: fmtTs(x.criado_em), criadoPor: x.usuario ? x.usuario.nome : null,
+    cancelada: !!x.cancelada, canceladaEm: fmtTs(x.cancelada_em), canceladaPor: x.cancelador ? x.cancelador.nome : null,
+  });
+  const IMPORTACAO_SELECT = "id, unidade_id, arquivo_nome, periodo_de, periodo_ate, primeira_venda, ultima_venda, linhas, linhas_novas," +
+    " linhas_repetidas, total_litros, total_valor, criado_em, cancelada, cancelada_em, unidades(nome)," +
+    " usuario:usuarios!usuario_id(nome), cancelador:usuarios!cancelada_por(nome)";
+  async function loadImportacao(ctx, id) {
+    const r = ok(await supabase.from("importacoes_vendas").select(IMPORTACAO_SELECT).eq("id", Number(id)).maybeSingle());
+    if (!r) throw new AppError("Importação não encontrada.");
+    await assertUnit(ctx, r.unidade_id);
+    return r;
+  }
+
+  // As importações das unidades liberadas, da mais nova para a mais antiga (as 200 últimas)
+  handle("vendas:importacoes", async (_p, ctx) => {
+    const ids = await allowedUnitIds(ctx);
+    if (!ids.length) return [];
+    const rows = ok(await supabase.from("importacoes_vendas").select(IMPORTACAO_SELECT)
+      .in("unidade_id", ids).order("id", { ascending: false }).limit(200));
+    return rows.map(importacaoLinha);
+  }, { perm: "vendas" });
+
+  // "Ver": litros e valor por chope e por dia, com o preço de venda por litro (valor ÷ litros)
+  handle("vendas:resumo", async ({ id }, ctx) => {
+    const imp = await loadImportacao(ctx, id);
+    const r = await rpc("fn_importacao_resumo", { p_importacao: imp.id, p_tz: TZ });
+    const linha = (x) => ({ quantidade: Number(x.quantidade), litros: Number(x.litros), valor: Number(x.valor), precoLitro: precoPorLitro(x.valor, x.litros) });
+    return {
+      ...importacaoLinha(imp),
+      chopes: (r.chopes || []).map((c) => ({ chopeId: c.chope_id, nome: c.nome, ...linha(c) })),
+      dias: (r.dias || []).map((d) => ({ dia: d.dia, ...linha(d) })),
+    };
+  }, { perm: "vendas" });
+
+  // Cancelar: apaga os itens que esta importação gravou e marca como cancelada (as outras importações ficam)
+  handle("vendas:cancelar", async ({ id }, ctx) => {
+    const imp = await loadImportacao(ctx, id);
+    const r = await rpc("fn_vendas_cancelar", { p_importacao: imp.id, p_usuario: ctx.session.id });
+    await audit(ctx, "vendas_importacao_cancelada",
+      `${imp.unidades ? imp.unidades.nome : `Unidade ${imp.unidade_id}`}: período ${periodoTexto(imp.periodo_de, imp.periodo_ate)}, ` +
+      `${r.itens} ${r.itens === 1 ? "item apagado" : "itens apagados"} (arquivo ${imp.arquivo_nome || "—"})`);
+    return { itens: r.itens };
+  }, { perm: "vendas" });
+
+  /* Aba Produtos: o de-para. Mudar o chope ou o volume vale para as próximas importações; as vendas já importadas
+     guardam a cópia que tinham. */
+  handle("vendas:produtos", async () => {
+    const [rows, chopes] = await Promise.all([
+      todasAsLinhas(() => supabase.from("produtos_teknisa").select("id, nome, codigo, chope_id, volume_l, ignorar, atualizado_em, chopes(nome)")
+        .order("nome").order("id")),
+      todosChopes(),
+    ]);
+    return {
+      chopes,
+      produtos: rows.map((x) => ({
+        id: x.id, nome: x.nome, codigo: x.codigo, chopeId: x.chope_id, chope: x.chopes ? x.chopes.nome : null,
+        volume: x.volume_l === null ? null : Number(x.volume_l), ignorar: !!x.ignorar, atualizadoEm: fmtTs(x.atualizado_em),
+      })),
+    };
+  }, { perm: "vendas" });
+
+  handle("vendas:produtoSalvar", async (p, ctx) => {
+    const q = p || {};
+    const atual = ok(await supabase.from("produtos_teknisa").select("id, nome, chope_id, volume_l, ignorar").eq("id", Number(q.id)).maybeSingle());
+    if (!atual) throw new AppError("Produto não encontrado.");
+    const chopes = await todosChopes();
+    const e = escolhaValida(atual.nome, q, new Set(chopes.map((c) => c.id)));
+    const igual = e.chope_id === atual.chope_id && e.ignorar === atual.ignorar &&
+      (e.volume_l === null ? atual.volume_l === null : atual.volume_l !== null && Number(atual.volume_l) === e.volume_l);
+    if (igual) return { mudou: false };
+    dbError((await supabase.from("produtos_teknisa").update({ ...e, atualizado_em: new Date().toISOString() }).eq("id", atual.id)).error);
+    const chope = chopes.find((c) => c.id === e.chope_id);
+    await audit(ctx, "produto_teknisa_editado", e.ignorar
+      ? `${atual.nome}: ignorado`
+      : `${atual.nome}: ${chope ? chope.nome : "—"}, ${litrosVenda(e.volume_l)} por item`);
+    return { mudou: true };
+  }, { perm: "vendas" });
 
   handle("audit:list", async () => {
     const rows = ok(
@@ -1787,10 +2681,13 @@ function registerHandlers() {
     const engates = await contar("engates", (q) => q.or(`engatado_por.eq.${u.id},retirado_por.eq.${u.id}`));
     const movimentacoes = await contar("movimentacoes", (q) => q.eq("usuario_id", u.id));
     const transferencias = await contar("transferencias", (q) => q.or(`solicitante_id.eq.${u.id},recebedor_id.eq.${u.id}`));
+    const pesagens = await contar("pesagens", (q) => q.eq("usuario_id", u.id));
+    const inventarios = await contar("inventarios", (q) => q.eq("usuario_id", u.id));
     const outros = ok(await supabase.from("usuarios").select("id, nome, email, usuario, ativo").neq("id", u.id).order("nome"));
     return {
       usuario: { id: u.id, nome: u.nome, email: u.email || u.usuario },
-      engates, movimentacoes, transferencias, total: engates + movimentacoes + transferencias,
+      engates, movimentacoes, transferencias, pesagens, inventarios,
+      total: engates + movimentacoes + transferencias + pesagens + inventarios,
       outros: outros.map((o) => ({ id: o.id, nome: o.nome, email: o.email || o.usuario, ativo: b2i(o.ativo) })),
     };
   }, { perm: "usuarios" });

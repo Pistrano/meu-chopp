@@ -68,13 +68,22 @@
 :root[data-tema="escuro"] .op-badge--recolhimento { background: #2a2f39; color: var(--mc-muted); }
 :root[data-tema="escuro"] .op-badge--vence { background: #4a3a10; color: #f2cf7a; }
 
-/* Painel: cartões de indicadores */
-:root[data-tema="escuro"] .stat-card--total { --mc-accent: #aab2c0; --mc-accent-soft: #2a2f39; }
-:root[data-tema="escuro"] .stat-card--uso { --mc-accent-soft: var(--mc-gold-soft); }
-
 /* Tabelas, avisos e listas */
 :root[data-tema="escuro"] .table-card tr.is-selected td { background: #2a2519; }
 :root[data-tema="escuro"] .warn-note { color: #f0d9a0; border-color: #5a4619; }
 :root[data-tema="escuro"] .radio-item.is-disabled { background: #13161c; }
 :root[data-tema="escuro"] .tap-age { color: var(--mc-gold-dark); }
 :root[data-tema="escuro"] .tap-history li.is-current .th-line { color: #e8d3a0; }
+
+/* Pesagem */
+:root[data-tema="escuro"] .op-badge--retirada_com_chope { background: #143532; color: #8bd8cd; }
+:root[data-tema="escuro"] .op-badge--pesagem { background: #2c2442; color: #c4b2f0; }
+
+/* Torneiras no celular e leitura da etiqueta */
+:root[data-tema="escuro"] .tap-row-num { background: #0b0d11; border: 1px solid var(--mc-line); }
+:root[data-tema="escuro"] .tap-row-age { color: var(--mc-gold-dark); }
+
+/* Painel do celular: amarelo do "Acabando", etiqueta neutra e o número da torneira no Retirar */
+/* Painel do computador: as linhas entre as linhas das tabelas e do gráfico */
+:root[data-tema="escuro"] .tela-painel { --pc-aviso: var(--mc-gold-dark); --pc-aviso-soft: var(--mc-gold-soft); --pc-neutro-soft: #2a2f39; --pp-grade: #262b34; }
+:root[data-tema="escuro"] .pc-torneira-num { background: #0b0d11; border: 1px solid var(--mc-line); }

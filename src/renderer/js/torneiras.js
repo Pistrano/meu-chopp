@@ -29,6 +29,9 @@
     return `${dia} às ${hora}`;
   }
 
+  // Engate lançado com horário ("Lançar com horário"): a etiqueta azul ao lado de quando foi engatado
+  const TAG_HORARIO = '<span class="tag-horario">horário informado</span>';
+
   /* O cartão é um container com dois botões (não pode haver botão dentro de botão) */
   const botaoHistorico = (t) => `<button type="button" class="btn-ghost" data-act="historico" data-id="${t.id}" aria-label="Histórico da Torneira ${t.numero}">Histórico</button>`;
 
@@ -42,20 +45,47 @@
         </div>
       </article>`;
     }
-    const nome = t.chope_nome || t.estilo || "Chope";
+    const nome = MC.chopeLabel(t) || "Chope";
     return `<article class="tap-card tap-card--busy" aria-label="Torneira ${t.numero}, ocupada">
         <span class="tap-head"><span class="tap-num">Torneira ${t.numero}</span></span>
         <span class="tap-chope">${MC.esc(nome)}</span>
-        ${t.chope_nome && t.estilo ? `<span class="tap-estilo">${MC.esc(t.estilo)}</span>` : ""}
-        <span class="tap-meta">#${MC.esc(t.codigo)}${t.tamanho_l ? ` · ${t.tamanho_l} L` : ""}</span>
+        <span class="tap-meta">#${MC.esc(t.codigo)}${t.tamanho_l ? ` · ${MC.esc(MC.fmtLitros(t.tamanho_l))}` : ""}</span>
         ${t.validade ? `<span class="tap-validade">Validade ${MC.fmtDia(t.validade)} ${MC.validadeBadge(t.situacao_validade)}</span>` : ""}
-        <span class="tap-since">Engatado em ${diaHora(t.engatado_em)}${t.engatado_por ? ` por ${MC.esc(t.engatado_por)}` : ""}</span>
+        <span class="tap-since">Engatado em ${diaHora(t.engatado_em)}${t.engatado_por ? ` por ${MC.esc(t.engatado_por)}` : ""}${t.engate_lancado ? TAG_HORARIO : ""}</span>
         <span class="tap-age">${desde(t.engatado_em_iso)}</span>
         <div class="tap-actions">
           <button type="button" class="btn-ghost btn-ghost--danger" data-act="retirar" data-id="${t.id}" aria-label="Retirar barril da Torneira ${t.numero}">Retirar barril</button>
           ${botaoHistorico(t)}
         </div>
       </article>`;
+  }
+
+  /* Celular (menos de 768 px): uma linha compacta por torneira, para caberem todas na tela. O cartão acima continua
+     sendo o do computador e do tablet; o CSS mostra um ou outro. Os botões usam os mesmos data-act. */
+  const ICON_HIST = '<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></svg>';
+  function linha(t) {
+    const hist = `<button type="button" class="tap-row-hist" data-act="historico" data-id="${t.id}" aria-label="Histórico da Torneira ${t.numero}" title="Histórico">${ICON_HIST}</button>`;
+    if (!t.ocupada) {
+      return `<div class="tap-row tap-row--free" role="listitem" aria-label="Torneira ${t.numero}, livre">
+        <span class="tap-row-num" aria-hidden="true">${t.numero}</span>
+        <span class="tap-row-info"><span class="tap-row-livre">Livre</span></span>
+        <span class="tap-row-acoes">
+          <button type="button" class="btn btn-mc btn-mc-sm tap-row-btn" data-act="engatar" data-id="${t.id}" aria-label="Engatar barril na Torneira ${t.numero}">Engatar barril</button>${hist}
+        </span>
+      </div>`;
+    }
+    const nome = MC.chopeLabel(t) || "Chope";
+    return `<div class="tap-row tap-row--busy" role="listitem" aria-label="Torneira ${t.numero}, ${MC.esc(nome)}">
+        <span class="tap-row-num" aria-hidden="true">${t.numero}</span>
+        <span class="tap-row-info">
+          <span class="tap-row-chope">${MC.esc(nome)}</span>
+          <span class="tap-row-meta">#${MC.esc(t.codigo)}${t.tamanho_l ? ` · ${MC.esc(MC.fmtLitros(t.tamanho_l))}` : ""}${MC.validadeBadge(t.situacao_validade)}</span>
+          <span class="tap-row-age">${desde(t.engatado_em_iso)}${t.engate_lancado ? TAG_HORARIO : ""}</span>
+        </span>
+        <span class="tap-row-acoes">
+          <button type="button" class="btn-ghost btn-ghost--danger tap-row-btn" data-act="retirar" data-id="${t.id}" aria-label="Retirar barril da Torneira ${t.numero}">Retirar</button>${hist}
+        </span>
+      </div>`;
   }
 
   function render() {
@@ -67,7 +97,8 @@
         <p class="t-muted mb-0">Esta unidade ainda não tem torneiras. O administrador cadastra as torneiras na aba Unidades.${link}</p></div>`;
       return;
     }
-    board.innerHTML = taps.map(card).join("");
+    board.innerHTML = taps.map(card).join("") +
+      `<div class="tap-rows" role="list" aria-label="Torneiras">${taps.map(linha).join("")}</div>`;
   }
 
   /* silencioso = atualização automática: se falhar, mantém o que já está na tela sem mostrar erro */
@@ -99,12 +130,17 @@
       const fim = e.retirado_em_iso ? new Date(e.retirado_em_iso).getTime() : agora();
       const dur = duracao(fim - new Date(e.engatado_em_iso).getTime());
       const chope = MC.chopeLabel(e) || "—";
+      // Linha azul: engate ou retirada lançados com horário, por quem e quando
+      const lancados = [
+        e.engate_lancado ? `Engate lançado com horário${e.engate_lancado.por ? ` por ${MC.esc(e.engate_lancado.por)}` : ""} em ${diaHora(e.engate_lancado.em)}` : "",
+        e.retirada_lancada ? `Retirada lançada com horário${e.retirada_lancada.por ? ` por ${MC.esc(e.retirada_lancada.por)}` : ""} em ${diaHora(e.retirada_lancada.em)}` : "",
+      ].filter(Boolean).map((txt) => `<div class="th-manual">${txt}</div>`).join("");
       return `<li class="${e.retirado_em ? "" : "is-current"}">
           <div class="th-title">#${MC.esc(e.codigo)} <span class="th-chope">${MC.esc(chope)}</span></div>
           <div class="th-line">Engatado em ${diaHora(e.engatado_em)}${e.engatado_por ? ` por ${MC.esc(e.engatado_por)}` : ""}</div>
           <div class="th-line">${e.retirado_em
             ? `Retirado em ${diaHora(e.retirado_em)}${e.retirado_por ? ` por ${MC.esc(e.retirado_por)}` : ""} · ficou ${dur}`
-            : `<strong>Engatado agora</strong> · há ${dur}`}</div>
+            : `<strong>Engatado agora</strong> · há ${dur}`}</div>${lancados}
         </li>`;
     });
     const html = itens.length
@@ -120,8 +156,15 @@
     });
   }
 
-  /* ---------- Engatar: escolher um barril disponível da unidade ---------- */
-  const semAcento = (v) => String(v || "").normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase();
+  /* ---------- Engatar: ler a etiqueta ou escolher um barril disponível da unidade ----------
+     A janela (leitura da etiqueta em cima, lista embaixo) é a MCBarril.janelaEngatar, a mesma do Painel do celular.
+     Engatou, ou outro aparelho usou a torneira ou o barril enquanto a janela estava aberta (o motivo já apareceu):
+     recarrega o quadro. */
+  async function engatar(t) {
+    const unit = ctx.units.find((u) => u.id === ctx.unitId);
+    const r = await MCBarril.janelaEngatar({ unitId: ctx.unitId, unidade: unit.nome, torneira: t });
+    if (r !== null) load();
+  }
 
   // Outro aparelho usou a torneira ou o barril enquanto a janela estava aberta: mostra o motivo e recarrega o quadro
   async function falhou(titulo, err) {
@@ -129,86 +172,12 @@
     load();
   }
 
-  async function engatar(t) {
-    const lista = await MC.run(() => MC.call("barris:list", { unitId: ctx.unitId, status: "disponivel" }));
-    if (!lista) return;
-    if (!lista.length) {
-      await MC.notice({
-        title: "Nenhum barril disponível nesta unidade",
-        text: "Cadastre o barril (ou confirme a transferência que chegou) na aba Barris e volte para engatar.",
-        html: '<p class="mb-0"><a href="barris.html">Ir para a aba Barris</a></p>',
-        type: "plain",
-        buttonLabel: "Fechar",
-      });
-      return;
-    }
-    // Vence primeiro em cima; sem validade (barris antigos) no fim
-    const barris = [...lista].sort((a, b) =>
-      (a.validade || "9999-99-99").localeCompare(b.validade || "9999-99-99") || String(a.codigo).localeCompare(String(b.codigo), "pt-BR", { numeric: true }));
-    const unit = ctx.units.find((u) => u.id === ctx.unitId);
-    const funcionario = await MC.escolherFuncionario(ctx.unitId);
-    const overlay = MC.openOverlay(`<h2>Engatar na Torneira ${t.numero}</h2>
-      <p class="mc-modal-intro">Unidade: ${MC.esc(unit.nome)}. Escolha o barril que vai ser engatado nesta torneira.</p>
-      <input type="search" class="form-control mb-3" id="engBusca" placeholder="Buscar por código, chope ou estilo" aria-label="Buscar barril por código, chope ou estilo" autocomplete="off">
-      <div class="eng-list" role="radiogroup" aria-label="Barris disponíveis">${barris.map((b) => `
-        <label class="eng-item" data-busca="${MC.esc(semAcento(`${b.codigo} ${b.chope_nome || ""} ${b.estilo || ""}`))}">
-          <input type="radio" name="engBarril" value="${b.id}"${barris.length === 1 ? " checked" : ""}>
-          <span class="eng-main">#${MC.esc(b.codigo)} <span class="eng-size">· ${MC.esc(b.tamanho_l)} L</span></span>
-          <span class="eng-chope">${MC.esc(MC.chopeLabel(b))}</span>
-          <span class="eng-validade">${b.validade ? `Validade ${MC.fmtDia(b.validade)}` : "Sem validade informada"} ${MC.validadeBadge(b.situacao_validade)}</span>
-        </label>`).join("")}</div>
-      <p class="t-muted small-note eng-nada d-none" id="engNada">Nenhum barril encontrado com essa busca.</p>
-      ${funcionario ? `<div class="mt-3">${funcionario.html}</div>` : ""}
-      <div class="field-error" id="engErr" aria-live="polite"></div>
-      <div class="mc-modal-actions"><button type="button" class="btn-ghost" data-cancel>Cancelar</button>
-        <button type="button" class="btn btn-mc btn-mc-sm" data-ok${funcionario ? " disabled" : ""}>Engatar barril</button></div>`);
-    overlay.querySelector(".mc-modal").classList.add("mc-modal--engate");
-    const busca = overlay.querySelector("#engBusca");
-    const itens = [...overlay.querySelectorAll(".eng-item")];
-    const erro = overlay.querySelector("#engErr");
-    const okBtn = overlay.querySelector("[data-ok]");
-    if (funcionario) funcionario.ligar(overlay, () => { okBtn.disabled = false; erro.textContent = ""; });
-
-    await new Promise((resolve) => {
-      const fechar = () => { overlay.remove(); resolve(); };
-      busca.addEventListener("input", () => {
-        const termo = semAcento(busca.value.replace("#", "").trim());
-        let visiveis = 0;
-        itens.forEach((it) => {
-          const mostra = !termo || it.dataset.busca.includes(termo);
-          it.classList.toggle("d-none", !mostra);
-          if (mostra) visiveis += 1;
-          else it.querySelector("input").checked = false; // não engata um barril que a busca escondeu
-        });
-        overlay.querySelector("#engNada").classList.toggle("d-none", visiveis > 0);
-      });
-      overlay.querySelector("[data-cancel]").addEventListener("click", fechar);
-      overlay.addEventListener("keydown", (e) => { if (e.key === "Escape") fechar(); });
-      okBtn.addEventListener("click", async () => {
-        const marcado = overlay.querySelector('input[name="engBarril"]:checked');
-        if (!marcado) { erro.textContent = "Escolha o barril que vai ser engatado."; return; }
-        erro.textContent = "";
-        okBtn.disabled = true;
-        try {
-          const r = await MCBarril.engatar({ barrilId: Number(marcado.value), torneiraId: t.id, unitId: ctx.unitId, funcionario });
-          if (r === false) { okBtn.disabled = false; return; } // desistiu do barril vencido: escolhe outro
-          fechar();
-          load();
-        } catch (err) {
-          fechar();
-          await falhou("Não foi possível engatar", err);
-        }
-      });
-      busca.focus();
-    });
-  }
-
   /* ---------- Retirar: o mesmo diálogo e o mesmo aviso da aba Barris ---------- */
   async function retirar(t) {
     const unit = ctx.units.find((u) => u.id === ctx.unitId);
     try {
       await MCBarril.retirar({
-        barril: { id: t.barril_id, codigo: t.codigo, torneira_numero: t.numero },
+        barril: { id: t.barril_id, codigo: t.codigo, tamanho_l: t.tamanho_l, torneira_numero: t.numero },
         unidade: unit.nome,
         unitId: ctx.unitId,
         aoRetirar: () => load(),
@@ -217,6 +186,17 @@
     } catch (err) {
       await falhou("Não foi possível retirar", err);
     }
+  }
+
+  /* ---------- Lançar com horário (administrador e gerente) ---------- */
+  const btnHorario = document.getElementById("btnHorario");
+  if (MC.pode("torneiras:horario")) {
+    btnHorario.hidden = false;
+    document.body.classList.add("tem-horario"); // no celular, a lista ganha espaço embaixo para o botão flutuante
+    btnHorario.addEventListener("click", () => {
+      if (janelaAberta()) return;
+      MCLancarHorario.abrir({ unitId: ctx.unitId, usuario: ctx.user.nome, aoSalvar: () => load() });
+    });
   }
 
   board.addEventListener("click", (e) => {

@@ -1,6 +1,9 @@
 /* BarrilFacil — utilitários compartilhados pelas telas */
 const MC = (() => {
-  const OP_LABELS = { entrada: "Entrada", transferencia: "Transferência", utilizacao: "Utilização", esgotado: "Vazio", recolhimento: "Recolhimento" };
+  const OP_LABELS = {
+    entrada: "Entrada", transferencia: "Transferência", utilizacao: "Utilização", esgotado: "Vazio", recolhimento: "Recolhimento",
+    retirada_com_chope: "Retirado com chope", pesagem: "Pesagem",
+  };
   // Rótulo curto (badge). Nos detalhes, o vazio aparece como "Vazio (aguardando recolhimento)".
   const STATUS_LABELS = { disponivel: "Disponível", em_uso: "Em uso", em_transferencia: "Em transferência", esgotado: "Vazio", recolhido: "Recolhido" };
   const TRANSFER_LABELS = { pendente: "Pendente", confirmada: "Confirmada", cancelada: "Cancelada" };
@@ -33,10 +36,10 @@ const MC = (() => {
     return div.innerHTML;
   }
 
-  /* Chope do barril com o estilo: "German Pilsen · Pilsen". Barris antigos (sem chope) mostram só o estilo. */
+  /* Nome do chope do barril. Barril antigo, sem chope do catálogo, mostra o estilo gravado nele. */
   function chopeLabel(b) {
     if (!b) return "";
-    return b.chope_nome ? `${b.chope_nome} · ${b.estilo || ""}` : b.estilo || "";
+    return b.chope_nome || b.estilo || "";
   }
 
   /* Validade: "2026-10-22" -> "22/10/2026" e o selo de alerta (amarelo: vence hoje/amanhã; vermelho: vencido) */
@@ -46,6 +49,22 @@ const MC = (() => {
     const selo = VALIDADE_SELO[situacao];
     return selo ? `<span class="op-badge op-badge--${selo[0]}">${selo[1]}</span>` : "";
   }
+
+  /* Litros com uma casa: 18.217 -> "18,2 L"; 50 -> "50 L" */
+  const fmtLitros = (n) => `${Number(n).toLocaleString("pt-BR", { maximumFractionDigits: 1 })} L`;
+  /* Saldo do barril disponível que voltou da torneira com chope: "18,2 L" (pesado) ou "≈ 37,5 L" (estimado).
+     "" quando o barril está cheio (sem saldo) ou não está disponível. */
+  function saldoTexto(b) {
+    if (!b || b.status !== "disponivel" || b.saldo_l === null || b.saldo_l === undefined) return "";
+    return `${b.saldo_estimado ? "≈ " : ""}${fmtLitros(b.saldo_l)}`;
+  }
+  /* Situação do barril para mostrar: "Disponível · 18,2 L" quando tem saldo; senão o rótulo de sempre */
+  function statusTexto(b) {
+    const saldo = saldoTexto(b);
+    return saldo ? `${STATUS_LABELS[b.status]} · ${saldo}` : STATUS_LABELS[b.status] || b.status;
+  }
+  /* Número digitado com vírgula ou ponto ("68,4" -> 68.4). Vazio ou inválido -> NaN. */
+  const numeroBR = (v) => (String(v ?? "").trim() === "" ? NaN : Number(String(v).trim().replace(",", ".")));
 
   /* "2026-10-06 14:32:10" -> "06/10 14:32" */
   function fmtDate(s) {
@@ -115,10 +134,11 @@ const MC = (() => {
      type "select": options [{value,label}] + value (opção já escolhida).
      hidden: o campo começa escondido (o onOpen mostra quando precisar, pelo [data-field="id"]).
      html: conteúdo extra (já escapado) entre a introdução e os campos. type "err": título em vermelho.
+     htmlForm: conteúdo extra (já escapado) dentro do formulário, depois dos campos (quem chamou lê os valores dele).
      onOpen(overlay): chamado depois que o diálogo aparece (ex.: aplicar máscara de CNPJ).
      funcionario: a escolha de MC.escolherFuncionario (ou null). A grade de nomes vai antes dos botões e o confirmar
        só habilita depois que a pessoa toca num nome. */
-  function dialog({ title, intro, html = "", type = "", fields = [], submitLabel = "Confirmar", rules = false, onSubmit, onOpen, funcionario = null }) {
+  function dialog({ title, intro, html = "", htmlForm = "", type = "", fields = [], submitLabel = "Confirmar", rules = false, onSubmit, onOpen, funcionario = null }) {
     return new Promise((resolve) => {
       const radios = (f) => `<fieldset class="mb-3"><legend class="form-label">${esc(f.label)}</legend>
           <div class="radio-list" id="mcf_${f.id}">${f.options
@@ -142,7 +162,7 @@ const MC = (() => {
         )
         .join("");
       const overlay = openOverlay(`<h2${type ? ` class="notice-title notice-title--${type}"` : ""}>${esc(title)}</h2>${intro ? `<p class="mc-modal-intro">${esc(intro)}</p>` : ""}${html}
-        <form novalidate>${inputs}${funcionario ? funcionario.html : ""}${rules ? '<ul class="pw-rules" id="mcRules"></ul>' : ""}
+        <form novalidate>${inputs}${htmlForm}${funcionario ? funcionario.html : ""}${rules ? '<ul class="pw-rules" id="mcRules"></ul>' : ""}
         <div class="field-error" id="mcErr" aria-live="polite"></div>
         <div class="mc-modal-actions"><button type="button" class="btn-ghost" data-cancel>Cancelar</button>
         <button type="submit" class="btn btn-mc btn-mc-sm">${esc(submitLabel)}</button></div></form>`);
@@ -203,13 +223,13 @@ const MC = (() => {
     });
   }
 
-  /* Pergunta com dois botões. Resolve true se a pessoa confirmar.
+  /* Pergunta com dois botões. Resolve true se a pessoa confirmar. html: conteúdo extra já escapado, depois do texto.
      funcionario: a escolha de MC.escolherFuncionario (ou null); o confirmar só habilita depois da escolha
      e quem chamou lê o escolhido em funcionario.id. */
-  function confirm({ title, text, confirmLabel = "Confirmar", cancelLabel = "Cancelar", type = "plain", funcionario = null }) {
+  function confirm({ title, text, html = "", confirmLabel = "Confirmar", cancelLabel = "Cancelar", type = "plain", funcionario = null }) {
     return new Promise((resolve) => {
       const overlay = openOverlay(`<h2 class="notice-title notice-title--${type}">${esc(title)}</h2>
-        ${text ? `<p class="mc-modal-intro">${esc(text)}</p>` : ""}${funcionario ? funcionario.html : ""}
+        ${text ? `<p class="mc-modal-intro">${esc(text)}</p>` : ""}${html}${funcionario ? funcionario.html : ""}
         <div class="mc-modal-actions"><button type="button" class="btn-ghost" data-cancel>${esc(cancelLabel)}</button>
         <button type="button" class="btn btn-mc btn-mc-sm" data-ok${funcionario ? " disabled" : ""}>${esc(confirmLabel)}</button></div>`);
       const close = (v) => { overlay.remove(); resolve(v); };
@@ -384,7 +404,7 @@ const MC = (() => {
 
   /* ---------- Tabelas no celular ----------
      Copia o título de cada coluna para as células (data-label). No celular o CSS
-     usa isso para mostrar cada linha como um cartão ("Estilo: Pilsen"), sem precisar
+     usa isso para mostrar cada linha como um cartão ("Chope: Pilsen"), sem precisar
      arrastar a tabela para o lado. Funciona sozinho para todas as tabelas .table-card. */
   function labelTable(table) {
     const heads = [...table.querySelectorAll("thead th")].map((th) => th.textContent.trim());
@@ -409,6 +429,7 @@ const MC = (() => {
 
   return {
     OP_LABELS, STATUS_LABELS, TRANSFER_LABELS, setUser, pode, call, esc, chopeLabel, fmtDate, fmtDia, validadeBadge, toast, run,
+    fmtLitros, saldoTexto, statusTexto, numeroBR,
     bindPasswordRules, dialog, showSecret, notice, confirm, openOverlay, maskCnpj, escolherFuncionario,
     rememberFields, sortable, clearRemembered,
   };
