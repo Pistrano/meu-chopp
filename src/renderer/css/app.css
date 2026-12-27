@@ -409,6 +409,19 @@ th[aria-sort="descending"] .th-sort::after { content: "\25BC"; font-size: .65em;
 .inv-acoes { display: flex; align-items: center; gap: .75rem; flex-wrap: wrap; margin-top: 1rem; }
 .inv-falta { color: var(--mc-danger); font-weight: 700; }
 .inv-ok { color: var(--mc-success); font-weight: 700; }
+/* Barra de progresso do inventário (pesados / precisam pesar) e leitura da etiqueta (inventário e avulsa) */
+.inv-barra { height: 8px; border-radius: 4px; background: var(--mc-line); overflow: hidden; margin: -.25rem 0 .9rem; }
+.inv-barra > i { display: block; height: 100%; background: var(--mc-success); border-radius: 4px; }
+.inv-leitor, .avulsa-leitor { max-width: 640px; margin-bottom: 1rem; }
+.leitor-msg--aviso { background: var(--mc-gold-soft); color: var(--mc-text); border: 1px solid var(--mc-gold); }
+.leitor-msg-acoes { display: flex; gap: .5rem; flex-wrap: wrap; margin-top: .6rem; }
+.leitor-msg-acoes > * { flex: 1 1 auto; min-height: 44px; }
+@media (max-width: 767.98px) { .avulsa-lista .btn-ghost { width: 100%; } }
+/* O cartão (ou a linha) do barril que acabou de ser pesado: a borda pisca verde uma vez */
+@media (prefers-reduced-motion: no-preference) {
+  .table-card tr.inv-flash { animation: inv-flash 1.6s ease-out both; }
+  @keyframes inv-flash { from { outline: 3px solid var(--mc-success); outline-offset: -3px; } to { outline: 3px solid transparent; outline-offset: -3px; } }
+}
 .panel-note { color: var(--mc-muted); margin: 0 0 1rem; }
 .page-head--panel { align-items: center; margin-bottom: .5rem; }
 .page-head--panel .panel-title { margin: 0; }
