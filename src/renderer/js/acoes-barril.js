@@ -454,8 +454,9 @@ const MCBarril = (() => {
   }
 
   /* Pesagem avulsa ou de inventário (inventarioId): medida e "Quem está fazendo?" na mesma janela.
-     barril: { id, codigo, tamanho_l, status }. Retorna o resultado do servidor ({ codigo, litros, estimado }) ou null. */
-  async function pesar({ barril, unitId, inventarioId = null }) {
+     barril: { id, codigo, tamanho_l, status }. Retorna o resultado do servidor ({ codigo, litros, estimado }) ou null.
+     avisar: false quando a tela mostra o resultado do seu jeito (inventário pela câmera: a mensagem fica no leitor). */
+  async function pesar({ barril, unitId, inventarioId = null, avisar = true }) {
     const funcionario = await MC.escolherFuncionario(unitId);
     const r = await medir({
       barril,
@@ -470,7 +471,7 @@ const MCBarril = (() => {
       }),
     });
     if (!r || !r.codigo) return null;
-    MC.toast(`Pesagem do barril #${r.codigo} salva: ${r.estimado ? "≈ " : ""}${MC.fmtLitros(r.litros)} (${r.estimado ? "estimado" : "pesado"}).`);
+    if (avisar) MC.toast(`Pesagem do barril #${r.codigo} salva: ${r.estimado ? "≈ " : ""}${MC.fmtLitros(r.litros)} (${r.estimado ? "estimado" : "pesado"}).`);
     return r;
   }
 

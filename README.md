@@ -323,11 +323,11 @@ o botão e a rota recusa).
   no histórico da torneira, *Engate lançado com horário por X em ...* (e o mesmo para a retirada); na aba Histórico, a
   etiqueta *horário informado* na data; no CSV do Histórico, *(horário informado; lançado em ...)* na observação.
 
-## Leitura da etiqueta do barril (engatar e transferir)
+## Leitura da etiqueta do barril (engatar, transferir e pesar)
 
 A etiqueta do barril é um código de barras 1D só com o código, no formato `BA5-1463` (`BA2` = 20 L, `BA3` = 30 L,
-`BA5` = 50 L). O bloco de leitura (`src/renderer/js/leitor-codigo.js`, `MCLeitor`) fica no engate da aba Torneiras e no
-envio da aba Transferências, com três jeitos de ler:
+`BA5` = 50 L). O bloco de leitura (`src/renderer/js/leitor-codigo.js`, `MCLeitor`) fica no engate da aba Torneiras, no
+envio da aba Transferências e em *Mais > Pesagem* (inventário e pesagem avulsa), com três jeitos de ler:
 
 - **Câmera:** o botão *Ler código com a câmera* abre a câmera traseira na própria janela e lê continuamente, sem tirar
   foto. Ao ler, vibra (quando o aparelho deixa), desliga a câmera e procura o barril. Usa o `BarcodeDetector` do
@@ -336,6 +336,7 @@ envio da aba Transferências, com três jeitos de ler:
   e EAN-13. O mesmo código precisa sair em dois quadros seguidos (evita leitura errada de imagem tremida); outro código de
   barras (de um produto, por exemplo) só gera um aviso e a leitura continua. A câmera desliga ao fechar a janela, ao
   trocar de aba ou com a tela apagada, e só funciona em HTTPS (o servidor manda `Permissions-Policy: camera=(self)`).
+  Só uma câmera fica ligada por vez na tela: abrir a de outro bloco desliga a anterior.
 - **Pistola leitora** (USB ou Bluetooth): ela "digita" o código e manda Enter no campo *Digite ou use a pistola*. No
   computador o campo já abre com o foco; no celular, um toque nele basta. Depois de cada leitura o foco volta ao campo
   (na transferência, para bipar em sequência).
@@ -353,6 +354,8 @@ link para a aba Barris). Barril de unidade sem acesso mostra só o código e o n
   já está na lista. *Escolher da lista* adiciona barris sem etiqueta legível. Com o destino escolhido, **Enviar N barris**
   mostra uma confirmação com todos e cria uma transferência por barril (`transfer:create`): se uma falhar, as outras
   seguem e a tela mostra quais falharam e por quê (essas continuam na lista). O recebimento no destino não mudou.
+- **Pesar (inventário e avulsa):** só passam o engatado e o disponível desta unidade; o vazio mostra *Barril vazio não
+  entra no inventário* e os outros casos, a mensagem de sempre. Detalhes em *Pesagem*.
 
 ## Validade e recolhimento
 
@@ -395,7 +398,16 @@ Ainda não há relatório de perda: esta parte só grava os dados.
   Cada engatado e cada disponível com saldo precisa ser pesado (balança ou estimativa); os disponíveis cheios entram como
   100% sem pesar. *Concluir inventário* só habilita com todos pesados. O status dos barris não muda; o disponível pesado
   passa a ter o saldo novo. Um inventário aberto por unidade.
-- **Pesagem avulsa (Mais > Pesagem):** pesa um barril engatado ou disponível fora do inventário.
+  - **Ler pela câmera:** com o inventário em andamento, uma barra verde mostra quantos já foram pesados e, logo abaixo,
+    fica o bloco de leitura (todos os cargos; no computador o campo já abre com o foco). Leu um barril da lista que
+    falta pesar: a pesagem dele abre na hora. Ao salvar, a mensagem verde diz quantos faltam, o cartão do barril pisca
+    (sem animação com *reduzir movimento*) e a câmera reabre para o próximo; com todos pesados, ela fica fechada e o
+    inventário pode ser concluído. Já pesado neste inventário: aviso com os litros, quem e quando, e *Pesar de novo* ou
+    *Ler o próximo*. Cheio e fechado: avisa que entra como 100% sem pesar, com *Pesar mesmo assim*. Cancelar a pesagem
+    volta para a câmera. Lido pela pistola ou digitado, o foco volta ao campo em vez de abrir a câmera. A lista e o
+    botão *Pesar* de cada linha continuam iguais.
+- **Pesagem avulsa (Mais > Pesagem):** pesa um barril engatado ou disponível fora do inventário. O bloco de leitura
+  fica no alto (leu, abre a pesagem); a lista continua embaixo, em *Ou escolha da lista*.
 - Todos os cargos pesam; o operador escolhe o funcionário. Tudo vai para a *Auditoria*.
 - **Histórico:** operações novas *Retirado com chope* e *Pesagem* (com filtro), com data, quem, litros e *pesado* ou
   *estimado*; também no CSV. O Painel não mostra as pesagens (um inventário encheria as movimentações recentes).

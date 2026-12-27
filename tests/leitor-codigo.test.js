@@ -52,6 +52,23 @@ describe("o que dá para fazer com o barril lido", () => {
     assert.match(motivo(b({ status: "recolhido" }), { unitId: aqui }), /já foi recolhido pela fábrica\. Se ele voltou cheio, cadastre de novo na aba Barris\./);
   });
 
+  test("pesar (inventário e pesagem avulsa): o engatado e o disponível desta unidade passam; o resto recusa", () => {
+    const pesar = { unitId: aqui, acao: "pesar" };
+    assert.equal(motivo(b({ status: "em_uso", torneira_numero: 3 }), pesar), null);
+    assert.equal(motivo(b({ status: "disponivel" }), pesar), null);
+    assert.equal(motivo(b({ status: "esgotado" }), pesar),
+      "O barril #BA5-2630 está vazio, esperando a fábrica recolher. Barril vazio não entra no inventário.");
+    assert.match(motivo(b({ status: "recolhido" }), pesar), /já foi recolhido pela fábrica\. Se ele voltou cheio, cadastre de novo na aba Barris\./);
+    assert.equal(motivo(b({ status: "em_transferencia" }), pesar), "O barril #BA5-2630 está em transferência. Confirme o recebimento antes.");
+    assert.equal(motivo({ codigo: "BA5-2630", unidade_id: 2, unidade: "Bar do Porto", acesso: false, status: "em_transferencia", destino_id: aqui }, pesar),
+      "O barril #BA5-2630 está vindo para esta loja. Confirme o recebimento na aba Transferências antes.");
+    assert.equal(motivo(b({ unidade_id: 2, unidade: "Bar do Porto", status: "em_uso" }), pesar), "O barril #BA5-2630 está no Bar do Porto, não nesta loja.");
+    assert.equal(motivo({ codigo: "BA5-2630", unidade_id: 3, unidade: "Bar do Bairro", acesso: false }, pesar), "O barril #BA5-2630 está no Bar do Bairro, não nesta loja.");
+    // O engate continua recusando o engatado e o vazio com as mensagens de antes
+    assert.equal(motivo(b({ status: "em_uso", torneira_numero: 3 }), { unitId: aqui }), "O barril #BA5-2630 já está engatado na Torneira 3.");
+    assert.equal(motivo(b({ status: "esgotado" }), { unitId: aqui }), "O barril #BA5-2630 está vazio, aguardando o recolhimento.");
+  });
+
   test("na transferência, o mesmo barril não entra duas vezes", () => {
     assert.equal(motivo(b(), { unitId: aqui, acao: "enviar", naLista: [10] }), "O barril #BA5-2630 já está na lista.");
     assert.equal(motivo(b(), { unitId: aqui, acao: "engatar", naLista: [10] }), null);

@@ -1,5 +1,5 @@
 /* ==========================================================
-   BarrilFacil — leitura da etiqueta do barril (Torneiras e Transferências)
+   BarrilFacil — leitura da etiqueta do barril (Torneiras, Transferências e Mais > Pesagem)
    A etiqueta é um código de barras 1D só com o código do barril, no formato BA5-1463 (BA2 = 20 L, BA3 = 30 L,
    BA5 = 50 L). Três jeitos de ler, no mesmo bloco:
      - câmera: lê continuamente até achar um código (BarcodeDetector do navegador; sem ele, a ZXing de vendor/,
@@ -7,7 +7,8 @@
      - pistola leitora (USB ou Bluetooth): ela "digita" o código e manda Enter no campo de texto;
      - digitação: o código inteiro ou só os números (2630).
    Depois de ler, procura o barril no servidor (barris:porCodigo, em qualquer situação) e entrega à tela.
-   As regras do que dá para fazer com o barril achado ficam em motivo(), usado pelo engate e pela transferência.
+   As regras do que dá para fazer com o barril achado ficam em motivo(), usado pelo engate, pela transferência e pela
+   pesagem (inventário e avulsa). Só uma câmera fica ligada por vez: abrir a de um bloco desliga a de outro.
    normalizar() e motivo() não usam a página: os testes (tests/leitor-codigo.test.js) carregam este arquivo no Node.
    ========================================================== */
 const MCLeitor = (() => {
@@ -29,8 +30,9 @@ const MCLeitor = (() => {
   }
 
   /* ---------- Pode usar o barril achado? ----------
-     b: um item de barris:porCodigo. unitId: a unidade aberta na tela. acao: "engatar" ou "enviar".
-     naLista: (envio) os ids já escolhidos. Devolve a mensagem que explica por que não dá, ou null. */
+     b: um item de barris:porCodigo. unitId: a unidade aberta na tela. acao: "engatar", "enviar" ou "pesar".
+     naLista: (envio) os ids já escolhidos. Devolve a mensagem que explica por que não dá, ou null.
+     Pesar: o engatado e o disponível desta unidade (os mesmos do inventário); o vazio não entra. */
   function motivo(b, { unitId, acao = "engatar", naLista = [] } = {}) {
     const cod = `#${b.codigo}`;
     if (b.status === "recolhido")
@@ -42,6 +44,11 @@ const MCLeitor = (() => {
     }
     if (Number(b.unidade_id) !== Number(unitId) || b.acesso === false)
       return `O barril ${cod} está no ${b.unidade || "outra unidade"}, não nesta loja.`;
+    if (acao === "pesar") {
+      if (b.status === "em_uso" || b.status === "disponivel") return null;
+      if (b.status === "esgotado") return `O barril ${cod} está vazio, esperando a fábrica recolher. Barril vazio não entra no inventário.`;
+      return `O barril ${cod} não está disponível.`;
+    }
     if (b.status === "em_uso")
       return b.torneira_numero ? `O barril ${cod} já está engatado na Torneira ${b.torneira_numero}.` : `O barril ${cod} já está engatado.`;
     if (b.status === "esgotado") return `O barril ${cod} está vazio, aguardando o recolhimento.`;
@@ -58,6 +65,8 @@ const MCLeitor = (() => {
   const ICON_CAMERA = '<svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M23 19a2 2 0 0 1-2 2H3a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h4l2-3h6l2 3h4a2 2 0 0 1 2 2z"/><circle cx="12" cy="13" r="4"/></svg>';
   // Celular e tablet (toque): o campo não ganha foco sozinho, senão o teclado cobre a janela. Computador: ganha.
   const toque = () => window.matchMedia && window.matchMedia("(pointer: coarse)").matches;
+  // Só uma câmera ligada por vez na página (ex.: Pesagem, com o leitor do inventário e o da pesagem avulsa)
+  let cameraLigada = null; // parar() do bloco com a câmera ligada
 
   /* ---------- Decodificador: BarcodeDetector do navegador ou ZXing ---------- */
   let detectorNativo; // undefined = ainda não conferiu; null = não tem
@@ -125,14 +134,18 @@ const MCLeitor = (() => {
   /* ---------- O bloco de leitura ----------
      el: onde montar. opções:
        unitId()          a unidade aberta na tela (função: a unidade pode mudar com a tela aberta)
-       aoAchar(b)        recebe o barril escolhido (item de barris:porCodigo); a tela decide o que fazer
+       aoAchar(b, { origem }) recebe o barril escolhido (item de barris:porCodigo); a tela decide o que fazer.
+                         origem: "camera" ou "campo" (digitado ou pistola)
        manterFoco        depois de cada leitura o campo volta a ter foco (transferência: bipar em sequência)
        rotuloCamera      texto do botão da câmera
-     Devolve { erro(msg), ok(msg), mostrar(html), limpar(), focar(), parar(), destruir() }:
-       parar() desliga a câmera; destruir() também solta os avisos da página (use ao fechar a janela). */
-  function montar(el, { unitId, aoAchar, manterFoco = false, rotuloCamera = "Ler código com a câmera" }) {
+       saidaNoTopo       a mensagem fica no alto do bloco, acima da imagem da câmera (inventário: vista sem rolar)
+     Devolve { erro(msg), ok(msg), mostrar(html), limpar(), focar(), abrir(), parar(), destruir() }:
+       abrir({ manterMensagem }) liga a câmera (sem apagar a mensagem, se pedir); parar() desliga a câmera;
+       destruir() também solta os avisos da página (use ao fechar a janela ou trocar de unidade). */
+  function montar(el, { unitId, aoAchar, manterFoco = false, rotuloCamera = "Ler código com a câmera", saidaNoTopo = false }) {
     el.classList.add("leitor");
-    el.innerHTML = `
+    const htmlSaida = '<div class="leitor-saida" data-saida aria-live="polite"></div>';
+    el.innerHTML = `${saidaNoTopo ? htmlSaida : ""}
       <button type="button" class="btn btn-mc leitor-cam" data-cam>${ICON_CAMERA}<span>${esc(rotuloCamera)}</span></button>
       <div class="leitor-video d-none" data-video-box>
         <video playsinline muted autoplay aria-label="Imagem da câmera"></video>
@@ -146,7 +159,7 @@ const MCLeitor = (() => {
         <button type="submit" class="btn-ghost leitor-ok">OK</button>
       </form>
       <p class="leitor-dica">Pode digitar só os números (ex.: 2630). A pistola de código de barras também funciona neste campo.</p>
-      <div class="leitor-saida" data-saida aria-live="polite"></div>`;
+      ${saidaNoTopo ? "" : htmlSaida}`;
     const btnCam = el.querySelector("[data-cam]");
     const caixaVideo = el.querySelector("[data-video-box]");
     const video = el.querySelector("video");
@@ -168,6 +181,7 @@ const MCLeitor = (() => {
     let ignorado = "";
 
     function parar() {
+      if (cameraLigada === parar) cameraLigada = null;
       ativo = false;
       clearTimeout(timer);
       timer = null;
@@ -200,7 +214,7 @@ const MCLeitor = (() => {
           } else {
             if (navigator.vibrate) { try { navigator.vibrate(80); } catch (_) { /* sem vibração */ } }
             parar();
-            entregar(texto);
+            entregar(texto, "camera");
             return;
           }
         }
@@ -208,8 +222,10 @@ const MCLeitor = (() => {
       timer = setTimeout(() => lerQuadros(decodificar), 150);
     }
 
-    async function abrirCamera() {
-      limpar();
+    async function abrirCamera({ manterMensagem = false } = {}) {
+      if (stream || btnCam.disabled) return; // já está ligada ou ligando
+      if (!manterMensagem) limpar();
+      if (cameraLigada) cameraLigada(); // a câmera de outro bloco desliga
       if (!window.isSecureContext || !navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
         erro("A câmera não está disponível neste aparelho ou navegador. Digite o código ou use a pistola.");
         return;
@@ -222,6 +238,7 @@ const MCLeitor = (() => {
           audio: false,
         });
         if (!el.isConnected) { parar(); return; }
+        cameraLigada = parar;
         // Foco contínuo quando o aparelho deixa (etiqueta de perto)
         const [trilha] = stream.getVideoTracks();
         try {
@@ -263,8 +280,8 @@ const MCLeitor = (() => {
     /* ----- procurar o barril lido -----
        Uma leitura por vez, na ordem: a pistola pode bipar o próximo barril antes de chegar a resposta do anterior. */
     let fila = Promise.resolve();
-    const entregar = (texto) => { fila = fila.then(() => procurar(texto)).catch(() => {}); return fila; };
-    async function procurar(texto) {
+    const entregar = (texto, origem = "campo") => { fila = fila.then(() => procurar(texto, origem)).catch(() => {}); return fila; };
+    async function procurar(texto, origem) {
       const n = normalizar(texto);
       if (n.erro) { erro(n.erro); return; }
       mostrar('<div class="leitor-msg">Procurando o barril…</div>');
@@ -282,17 +299,17 @@ const MCLeitor = (() => {
         else erro(`Nenhum barril com o número ${n.numero}. Confira o número ou cadastre na aba Barris.`, link);
         return;
       }
-      if (barris.length === 1) { aoAchar(barris[0]); return; }
+      if (barris.length === 1) { aoAchar(barris[0], { origem }); return; }
       // Só os números e mais de um barril (ex.: BA2-1810 e BA3-1810): pergunta qual é
       mostrar(`<div class="leitor-msg">Há ${barris.length} barris com o número ${esc(n.numero || "")}. Qual é?</div>
         <div class="leitor-escolha" role="group" aria-label="Escolha o barril">${barris.map((b, i) => `
           <button type="button" class="leitor-opcao" data-i="${i}"><span class="leitor-codigo">#${esc(b.codigo)}</span>
             <span class="leitor-opcao-info">${b.acesso === false ? `no ${esc(b.unidade || "outra unidade")}` : esc([MC.chopeLabel(b) || "Chope", MC.fmtLitros(b.tamanho_l)].join(" · "))}</span></button>`).join("")}</div>`);
-      saida.querySelectorAll("[data-i]").forEach((btn) => btn.addEventListener("click", () => aoAchar(barris[Number(btn.dataset.i)])));
+      saida.querySelectorAll("[data-i]").forEach((btn) => btn.addEventListener("click", () => aoAchar(barris[Number(btn.dataset.i)], { origem })));
       saida.querySelector("[data-i]").focus({ preventScroll: true });
     }
 
-    btnCam.addEventListener("click", abrirCamera);
+    btnCam.addEventListener("click", () => abrirCamera());
     el.querySelector("[data-fechar]").addEventListener("click", () => { parar(); btnCam.focus(); });
     el.querySelector("[data-form]").addEventListener("submit", (e) => {
       e.preventDefault();
@@ -309,7 +326,7 @@ const MCLeitor = (() => {
 
     if (!toque()) focar(); // computador com pistola: já pode bipar
     return {
-      erro, ok, mostrar, limpar, focar, campo, parar,
+      erro, ok, mostrar, limpar, focar, campo, parar, abrir: abrirCamera,
       destruir() { parar(); document.removeEventListener("visibilitychange", aoEsconder); window.removeEventListener("pagehide", parar); },
     };
   }
