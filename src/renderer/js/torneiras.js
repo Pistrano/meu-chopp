@@ -3,6 +3,7 @@
 (async () => {
   const ctx = await MCLayout.init("torneiras");
   if (!ctx) return;
+  const engata = MC.pode("torneiras:engatar"); // engatar e retirar (sem a ação, o quadro só mostra)
 
   const board = document.getElementById("board");
   const REFRESH_MS = 60 * 1000;
@@ -40,7 +41,7 @@
       return `<article class="tap-card tap-card--free" aria-label="Torneira ${t.numero}, livre">
         <span class="tap-head"><span class="tap-num">Torneira ${t.numero}</span><span class="tap-free">· Livre</span></span>
         <div class="tap-actions">
-          <button type="button" class="btn btn-mc btn-mc-sm" data-act="engatar" data-id="${t.id}" aria-label="Engatar barril na Torneira ${t.numero}">Engatar barril</button>
+          ${engata ? `<button type="button" class="btn btn-mc btn-mc-sm" data-act="engatar" data-id="${t.id}" aria-label="Engatar barril na Torneira ${t.numero}">Engatar barril</button>` : ""}
           ${botaoHistorico(t)}
         </div>
       </article>`;
@@ -51,10 +52,10 @@
         <span class="tap-chope">${MC.esc(nome)}</span>
         <span class="tap-meta">#${MC.esc(t.codigo)}${t.tamanho_l ? ` · ${MC.esc(MC.fmtLitros(t.tamanho_l))}` : ""}</span>
         ${t.validade ? `<span class="tap-validade">Validade ${MC.fmtDia(t.validade)} ${MC.validadeBadge(t.situacao_validade)}</span>` : ""}
-        <span class="tap-since">Engatado em ${diaHora(t.engatado_em)}${t.engatado_por ? ` por ${MC.esc(t.engatado_por)}` : ""}${t.engate_lancado ? TAG_HORARIO : ""}</span>
+        <span class="tap-since">Engatado em ${diaHora(t.engatado_em)}${MC.quemFezPor(t.engatado_por, t.engatado_por_conta)}${t.engate_lancado ? TAG_HORARIO : ""}</span>
         <span class="tap-age">${desde(t.engatado_em_iso)}</span>
         <div class="tap-actions">
-          <button type="button" class="btn-ghost btn-ghost--danger" data-act="retirar" data-id="${t.id}" aria-label="Retirar barril da Torneira ${t.numero}">Retirar barril</button>
+          ${engata ? `<button type="button" class="btn-ghost btn-ghost--danger" data-act="retirar" data-id="${t.id}" aria-label="Retirar barril da Torneira ${t.numero}">Retirar barril</button>` : ""}
           ${botaoHistorico(t)}
         </div>
       </article>`;
@@ -137,9 +138,9 @@
       ].filter(Boolean).map((txt) => `<div class="th-manual">${txt}</div>`).join("");
       return `<li class="${e.retirado_em ? "" : "is-current"}">
           <div class="th-title">#${MC.esc(e.codigo)} <span class="th-chope">${MC.esc(chope)}</span></div>
-          <div class="th-line">Engatado em ${diaHora(e.engatado_em)}${e.engatado_por ? ` por ${MC.esc(e.engatado_por)}` : ""}</div>
+          <div class="th-line">Engatado em ${diaHora(e.engatado_em)}${MC.quemFezPor(e.engatado_por, e.engatado_por_conta)}</div>
           <div class="th-line">${e.retirado_em
-            ? `Retirado em ${diaHora(e.retirado_em)}${e.retirado_por ? ` por ${MC.esc(e.retirado_por)}` : ""} · ficou ${dur}`
+            ? `Retirado em ${diaHora(e.retirado_em)}${MC.quemFezPor(e.retirado_por, e.retirado_por_conta)} · ficou ${dur}`
             : `<strong>Engatado agora</strong> · há ${dur}`}</div>${lancados}
         </li>`;
     });
@@ -188,7 +189,7 @@
     }
   }
 
-  /* ---------- Lançar com horário (administrador e gerente) ---------- */
+  /* ---------- Lançar com horário (quem tem torneiras:horario; de fábrica, administrador e gerente) ---------- */
   const btnHorario = document.getElementById("btnHorario");
   if (MC.pode("torneiras:horario")) {
     btnHorario.hidden = false;

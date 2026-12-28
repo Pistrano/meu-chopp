@@ -692,3 +692,87 @@ th[aria-sort="descending"] .th-sort::after { content: "\25BC"; font-size: .65em;
   }
   .tela-torneiras .mc-modal--horario .lh-ok { flex: 1 1 auto; min-height: 52px; font-size: 1.02rem; }
 }
+
+/* ==========================================================
+   Quem fez: movimentação antiga da conta do quiosque, sem o nome do funcionário
+   ========================================================== */
+.quem-nao-informado { color: var(--mc-muted); font-style: italic; }
+.quem-conta { display: block; font-size: .78rem; color: var(--mc-muted); }
+.quem-conta-frase { font-size: .85em; color: var(--mc-muted); }
+
+/* ==========================================================
+   Usuários: cartões dos cargos e a janela de acesso de cada cargo
+   ========================================================== */
+.sec-titulo { font-family: var(--mc-font-display); font-weight: 700; font-size: 1.15rem; margin: .25rem 0 .75rem; }
+.cargos-sec { margin-bottom: 1.5rem; }
+.cargos-grade { display: grid; grid-template-columns: repeat(auto-fill, minmax(240px, 1fr)); gap: .8rem; }
+.cargo-card {
+  display: grid; grid-template-rows: auto auto 1fr auto; gap: .45rem; padding: .9rem 1rem;
+  background: var(--mc-surface); border: 1px solid var(--mc-line); border-left: 5px solid var(--mc-gold); border-radius: var(--mc-radius);
+}
+.cargo-card h3 { display: flex; flex-wrap: wrap; align-items: center; gap: .4rem; margin: 0; font-family: var(--mc-font-display); font-weight: 700; font-size: 1.05rem; }
+.cargo-card .btn-ghost { width: 100%; min-height: 44px; margin-top: .2rem; align-self: end; }
+.cargo-card--novo { grid-template-rows: none; align-content: center; border-style: dashed; border-left-width: 1px; border-left-color: var(--mc-line); text-align: center; }
+.cargo-card--novo .btn-ghost { align-self: auto; }
+.cargo-contas { font-size: .84rem; color: var(--mc-muted); }
+.cargo-resumo { margin: 0; font-size: .86rem; color: var(--mc-muted); }
+.cargo-tag { display: inline-block; padding: .1rem .5rem; border-radius: 999px; font-family: var(--mc-font-body); font-size: .72rem; font-weight: 800; white-space: nowrap; }
+.cargo-tag--alterado { background: var(--mc-info-soft); color: var(--mc-info); }
+.cargo-tag--novo { background: var(--mc-success-soft); color: var(--mc-success); }
+.cargo-tag--quiosque { background: var(--mc-gold-soft); color: var(--mc-gold-dark); }
+.cargo-info-texto { margin: 0; font-size: .86rem; color: var(--mc-muted); }
+.cargo-sel { width: auto; min-width: 11rem; max-width: 100%; display: inline-block; }
+.cargo-trava { display: block; margin-top: .2rem; font-size: .78rem; color: var(--mc-muted); }
+
+.mc-modal--cargo { max-width: 760px; }
+.mc-modal--cargo .mc-modal-intro { margin-bottom: .9rem; }
+.mc-modal--cargo .cg-bloco { margin-bottom: .9rem; }
+.mc-modal--cargo fieldset.cg-grupo { border: 1px solid var(--mc-line); border-radius: var(--mc-radius); padding: .7rem 1rem 1rem; margin: 0 0 .9rem; }
+.mc-modal--cargo .cg-grupo legend { padding: 0 .35rem; font-family: var(--mc-font-display); font-weight: 700; font-size: 1rem; }
+.cg-abas { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: .55rem .9rem; }
+.cg-gerais { display: grid; gap: .3rem; }
+.cg-aba { padding: .55rem .7rem; border: 1px solid var(--mc-line); border-radius: 8px; background: var(--mc-bg); }
+.cg-aba.is-off { opacity: .62; }
+.cg-chk { display: flex; align-items: flex-start; gap: .55rem; min-height: 32px; padding-top: .2rem; cursor: pointer; }
+.cg-chk input { flex: none; width: 20px; height: 20px; margin: .05rem 0 0; accent-color: var(--mc-gold-dark); }
+.cg-chk b { font-weight: 800; }
+.cg-chk small { display: block; font-size: .8rem; color: var(--mc-muted); }
+.cg-chk.is-dis { cursor: not-allowed; opacity: .55; }
+.cg-subs { display: grid; gap: .15rem; margin: .25rem 0 0 1.75rem; }
+.cg-subs .cg-chk { font-size: .9rem; }
+.cg-previa { display: grid; gap: .45rem; padding: .7rem .9rem; border: 1px dashed var(--mc-info); border-radius: var(--mc-radius); background: var(--mc-info-soft); }
+.cg-previa b { font-size: .88rem; color: var(--mc-info); }
+.cg-pnav { display: flex; flex-wrap: wrap; gap: .3rem; padding: .4rem; border-radius: 8px; background: var(--mc-ink); }
+.cg-pnav span { padding: .2rem .5rem; border-radius: 6px; font-size: .78rem; font-weight: 700; color: #c9ced8; }
+.cg-pnav span.cg-mais { color: var(--mc-gold); }
+.cg-erro { margin: .75rem 0 0; font-weight: 700; }
+.cg-erro:empty { display: none; }
+/* Os botões ficam sempre à vista, presos embaixo da janela (a lista de abas é comprida) */
+.cg-acoes {
+  flex-wrap: wrap; position: sticky; bottom: -1.5rem; z-index: 1;
+  margin: 1rem -1.5rem -1.5rem; padding: .75rem 1.5rem 1.5rem; background: var(--mc-surface); border-top: 1px solid var(--mc-line);
+}
+.cg-acoes .cg-apagar { margin-right: auto; }
+.cg-acoes > * { min-height: 44px; }
+@media (max-width: 640px) { .cg-abas { grid-template-columns: 1fr; } }
+@media (max-width: 767.98px) {
+  .table-card td.td-cargo { text-align: right; }
+  /* A janela do cargo sobe da parte de baixo da tela, como uma folha */
+  .mc-overlay--folha { align-items: flex-end; padding: 0; }
+  .mc-overlay--folha .mc-modal {
+    max-width: none; max-height: 94vh; border-radius: 16px 16px 0 0;
+    padding: 1.1rem max(16px, env(safe-area-inset-right, 0px)) calc(1.2rem + env(safe-area-inset-bottom, 0px)) max(16px, env(safe-area-inset-left, 0px));
+  }
+  .mc-overlay--folha .cg-acoes {
+    --folha-pe: calc(1.2rem + env(safe-area-inset-bottom, 0px));
+    bottom: calc(-1 * var(--folha-pe));
+    margin: 1rem calc(-1 * max(16px, env(safe-area-inset-right, 0px))) calc(-1 * var(--folha-pe)) calc(-1 * max(16px, env(safe-area-inset-left, 0px)));
+    padding: .75rem max(16px, env(safe-area-inset-right, 0px)) calc(.75rem + var(--folha-pe)) max(16px, env(safe-area-inset-left, 0px));
+  }
+  .cg-acoes > * { flex: 1 1 0; }
+  .cg-acoes .cg-apagar { flex-basis: 100%; margin-right: 0; }
+  @media (prefers-reduced-motion: no-preference) {
+    .mc-overlay--folha .mc-modal { animation: folha-sobe-cargo .2s ease-out; }
+    @keyframes folha-sobe-cargo { from { transform: translateY(24px); opacity: .6; } to { transform: none; opacity: 1; } }
+  }
+}

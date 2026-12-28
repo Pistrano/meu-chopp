@@ -1,9 +1,16 @@
-/* BarrilFacil — cadastro das unidades (lojas) e de suas torneiras (somente administrador) */
+/* BarrilFacil — cadastro das unidades (lojas) e de suas torneiras (quem vê a aba Unidades; cadastrar e editar: quem tem
+   "unidades"; de fábrica, só o administrador) */
 (async () => {
   const ctx = await MCLayout.init("quiosques");
   if (!ctx) return;
 
   const $ = (id) => document.getElementById(id);
+  const edita = MC.pode("unidades"); // sem a ação, a tela só mostra
+  if (!edita) {
+    $("formUnit").closest(".panel").hidden = true;
+    $("formTaps").closest(".panel").hidden = true;
+    $("btnEditDetail").hidden = true;
+  }
   const tbody = $("tbody");
   const detail = $("detail");
   let list = [];
@@ -36,8 +43,8 @@
       <td><span class="op-badge op-badge--${u.ativo ? "disponivel" : "inativo"}">${u.ativo ? "Ativa" : "Desativada"}</span></td>
       <td><div class="row-actions row-actions--nowrap">
         <button class="btn-ghost" data-act="open" data-id="${u.id}">Torneiras</button>
-        <button class="btn-ghost" data-act="edit" data-id="${u.id}">Editar</button>
-        <button class="btn-ghost ${u.ativo ? "btn-ghost--danger" : ""}" data-act="toggle" data-id="${u.id}">${u.ativo ? "Desativar" : "Reativar"}</button>
+        ${edita ? `<button class="btn-ghost" data-act="edit" data-id="${u.id}">Editar</button>
+        <button class="btn-ghost ${u.ativo ? "btn-ghost--danger" : ""}" data-act="toggle" data-id="${u.id}">${u.ativo ? "Desativar" : "Reativar"}</button>` : ""}
       </div></td></tr>`).join("");
   }
 
@@ -103,15 +110,15 @@
     $("tbodyTaps").innerHTML = d.torneiras.length
       ? d.torneiras.map((t) => {
           const situacao = !t.ativo ? ["inativo", "Desativada"] : t.ocupada ? ["em_uso", "Ocupada"] : ["disponivel", "Livre"];
-          const acts = [`<button class="btn-ghost" data-tap="renumber" data-id="${t.id}">Alterar número</button>`];
+          const acts = edita ? [`<button class="btn-ghost" data-tap="renumber" data-id="${t.id}">Alterar número</button>`] : [];
           // Só mostra "Desativar" quando a torneira está livre (ocupada não pode ser desativada)
-          if (t.ativo && !t.ocupada) acts.push(`<button class="btn-ghost btn-ghost--danger" data-tap="toggle" data-id="${t.id}">Desativar</button>`);
-          if (!t.ativo) acts.push(`<button class="btn-ghost" data-tap="toggle" data-id="${t.id}">Reativar</button>`);
+          if (edita && t.ativo && !t.ocupada) acts.push(`<button class="btn-ghost btn-ghost--danger" data-tap="toggle" data-id="${t.id}">Desativar</button>`);
+          if (edita && !t.ativo) acts.push(`<button class="btn-ghost" data-tap="toggle" data-id="${t.id}">Reativar</button>`);
           return `<tr>
             <td class="t-strong">Torneira ${t.numero}</td>
             <td><span class="op-badge op-badge--${situacao[0]}">${situacao[1]}</span></td>
             <td>${t.ocupada ? `<span class="t-strong">#${MC.esc(t.codigo)}</span> <span class="t-muted">${MC.esc(MC.chopeLabel(t))}</span>` : '<span class="t-muted">—</span>'}</td>
-            <td>${t.ocupada ? `${MC.fmtDate(t.engatado_em)} <span class="t-muted">por ${MC.esc(t.engatado_por)}</span>` : '<span class="t-muted">—</span>'}</td>
+            <td>${t.ocupada ? `${MC.fmtDate(t.engatado_em)} <span class="t-muted">${MC.quemFezPor(t.engatado_por, t.engatado_por_conta)}</span>` : '<span class="t-muted">—</span>'}</td>
             <td>${t.usos}</td>
             <td><div class="row-actions">${acts.join("")}</div></td></tr>`;
         }).join("")

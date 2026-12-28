@@ -113,10 +113,15 @@
     if (!lista) return;
     const todas = rel.filtros.unidadeId === null;
     // Quem engatou e, se foi outra pessoa, quem retirou (o funcionário escolhido ou o usuário da conta)
-    const funcionario = (b) => !b.engatado_por ? '<span class="t-muted">—</span>'
-      : b.retirado_por && b.retirado_por !== b.engatado_por
-        ? `${MC.esc(b.engatado_por)} <span class="t-muted">(engate)</span><br>${MC.esc(b.retirado_por)} <span class="t-muted">(retirada)</span>`
-        : MC.esc(b.engatado_por);
+    // Quem engatou e quem retirou (iguais: um nome só). Sem funcionário numa conta de quiosque: "Não informado", pela conta.
+    const funcionario = (b) => {
+      const eng = MC.quemFezTexto(b.engatado_por, b.engatado_por_conta);
+      const ret = MC.quemFezTexto(b.retirado_por, b.retirado_por_conta);
+      if (!eng) return '<span class="t-muted">—</span>';
+      return ret && ret !== eng
+        ? `${MC.quemFez(b.engatado_por, b.engatado_por_conta)} <span class="t-muted">(engate)</span><br>${MC.quemFez(b.retirado_por, b.retirado_por_conta)} <span class="t-muted">(retirada)</span>`
+        : MC.quemFez(b.engatado_por, b.engatado_por_conta);
+    };
     const linhas = lista.map((b) => `<tr>
         <td data-label="Barril" class="t-strong">#${MC.esc(b.codigo)}</td>
         <td data-label="Tamanho">${MC.esc(MC.fmtLitros(b.tamanho_l))}</td>

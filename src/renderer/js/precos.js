@@ -1,5 +1,5 @@
 /* BarrilFacil — preço do chope e tamanhos de barril, usados na tela Chopes e no cadastro de barril.
-   Só aparecem para quem tem a permissão catalogo:editar (administrador e gerente); o servidor também bloqueia.
+   Só aparecem para quem tem catalogo:editar e dinheiro (ver R$); o servidor também bloqueia.
    Preço único (caixa desmarcada): custo por litro. Por tamanho (caixa marcada): o preço do barril de cada tamanho ativo,
    com o custo por litro calculado enquanto a pessoa digita. O servidor recalcula e grava. */
 window.MCPrecos = (() => {

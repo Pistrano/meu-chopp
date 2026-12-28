@@ -1,10 +1,13 @@
-/* BarrilFacil — funcionários do quiosque (administrador e gerente). No celular da loja, que fica logado numa conta
-   de operador compartilhada, a pessoa toca no próprio nome antes de salvar cada ação. A lista é da unidade aberta
-   no cabeçalho; o gerente só vê e cadastra nas unidades liberadas para ele. Funcionário não é apagado, só desativado. */
+/* BarrilFacil — funcionários do quiosque (quem vê a aba; cadastrar, editar e desativar: quem tem "funcionarios"). No
+   celular da loja, que fica logado numa conta compartilhada (cargo de quiosque), a pessoa toca no próprio nome antes de
+   salvar cada ação. A lista é da unidade aberta no cabeçalho; cada um só vê e cadastra nas unidades liberadas para ele.
+   Funcionário não é apagado, só desativado. */
 (async () => {
   const ctx = await MCLayout.init("funcionarios");
   if (!ctx) return;
 
+  const cadastra = MC.pode("funcionarios"); // sem a ação, a tela só mostra
+  if (!cadastra) document.getElementById("formFunc").closest(".panel").hidden = true;
   const tbody = document.getElementById("tbody");
   const nome = document.getElementById("nome");
   const unidades = document.getElementById("unidades");
@@ -27,9 +30,9 @@
           <td class="t-strong">${MC.esc(f.nome)}</td>
           <td>${MC.esc(f.unidades.join(", "))}</td>
           <td><span class="op-badge op-badge--${f.ativo ? "disponivel" : "inativo"}">${f.ativo ? "Ativo" : "Desativado"}</span></td>
-          <td><div class="row-actions">
+          <td><div class="row-actions">${cadastra ? `
             <button class="btn-ghost" data-act="edit" data-id="${f.id}">Editar</button>
-            <button class="btn-ghost ${f.ativo ? "btn-ghost--danger" : ""}" data-act="toggle" data-id="${f.id}">${f.ativo ? "Desativar" : "Reativar"}</button>
+            <button class="btn-ghost ${f.ativo ? "btn-ghost--danger" : ""}" data-act="toggle" data-id="${f.id}">${f.ativo ? "Desativar" : "Reativar"}</button>` : ""}
           </div></td></tr>`).join("")
       : `<tr><td colspan="4" class="table-empty">Nenhum funcionário cadastrado em ${MC.esc(unit ? unit.nome : "esta unidade")}.</td></tr>`;
   }

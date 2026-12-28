@@ -12,7 +12,14 @@
   const statusInicial = new URLSearchParams(location.search).get("status");
   if (ctx.config.hoje) validade.min = ctx.config.hoje; // sem valor pré-preenchido: a pessoa olha a data no barril
   const NOVO = "__novo"; // última opção dos selects: cadastrar um chope ou um tamanho novo
-  const editar = MC.pode("catalogo:editar"); // vê os preços do chope novo e cadastra tamanho de barril
+  // O que o cargo pode nesta aba (o servidor confere de novo): sem a ação, o botão nem aparece
+  const editar = MC.pode("catalogo:editar");                 // cadastra tamanho de barril
+  const precos = editar && MC.pode("dinheiro");               // informa os preços do chope novo
+  const cadastra = MC.pode("barris:cadastrar");
+  const engata = MC.pode("torneiras:engatar");                // engatar e retirar (ação da aba Torneiras)
+  const transfere = MC.pode("aba:transferencias") && MC.pode("transferencias:enviar");
+  if (!cadastra) document.getElementById("formBarril").closest(".panel").hidden = true;
+  if (!MC.pode("barris:recolher")) document.getElementById("btnRecolher").remove();
   let rows = [];
 
   // Busca e filtro de status ficam lembrados ao trocar de aba; as colunas ordenam ao clicar no título
@@ -34,21 +41,21 @@
     selChope.value = selectId ? String(selectId) : "";
   }
 
-  /* Cadastra um chope novo sem sair do cadastro de barril. Administrador e gerente informam o preço junto;
-     o operador cadastra só o nome e o chope fica "Sem preço" até alguém preencher na tela Chopes. */
+  /* Cadastra um chope novo sem sair do cadastro de barril. Quem edita o catálogo e vê R$ informa o preço junto;
+     os outros cadastram só o nome e o chope fica "Sem preço" até alguém preencher na tela Chopes. */
   async function novoChope() {
     let caixa = null;
     const chope = await MC.dialog({
       title: "Cadastrar novo chope",
-      intro: editar ? "O chope fica disponível para todas as unidades."
+      intro: precos ? "O chope fica disponível para todas as unidades."
         : "O chope fica disponível para todas as unidades. O preço é cadastrado por um administrador ou gerente.",
       fields: [{ id: "nome", label: "Nome do chope", value: "" }],
-      htmlForm: editar ? MCPrecos.html({ tamanhos: tamanhosAtivos.map((t) => t.litros) }) : "",
+      htmlForm: precos ? MCPrecos.html({ tamanhos: tamanhosAtivos.map((t) => t.litros) }) : "",
       submitLabel: "Salvar chope",
-      onOpen: (overlay) => { caixa = overlay; if (editar) MCPrecos.ligar(overlay); },
+      onOpen: (overlay) => { caixa = overlay; if (precos) MCPrecos.ligar(overlay); },
       onSubmit: (v) => {
         if (!v.nome.trim()) throw new Error("Informe o nome do chope.");
-        return MC.call("chopes:create", { nome: v.nome, ...(editar ? MCPrecos.ler(caixa) : {}) });
+        return MC.call("chopes:create", { nome: v.nome, ...(precos ? MCPrecos.ler(caixa) : {}) });
       },
     });
 
@@ -61,7 +68,7 @@
   }
 
   /* ---------- Tamanho do barril (tamanhos cadastrados) ----------
-     Os ativos, do menor para o maior. A última opção, só para administrador e gerente, cadastra um tamanho novo.
+     Os ativos, do menor para o maior. A última opção, só para quem edita o catálogo, cadastra um tamanho novo.
      O aparelho lembra o último tamanho usado. */
   const ULTIMO_TAMANHO = "bf:ultimoTamanho";
   let tamanhosAtivos = [];
@@ -99,9 +106,9 @@
 
   function actions(b) {
     if (b.status === "disponivel")
-      return `<button class="btn-ghost" data-act="use" data-id="${b.id}">Engatar na torneira</button>
-              <a class="btn-ghost text-decoration-none" href="transferencias.html?barril=${b.id}">Transferir</a>`;
-    if (b.status === "em_uso") return `<button class="btn-ghost btn-ghost--danger" data-act="empty" data-id="${b.id}">Retirar barril</button>`;
+      return (engata ? `<button class="btn-ghost" data-act="use" data-id="${b.id}">Engatar na torneira</button>` : "") +
+        (transfere ? `<a class="btn-ghost text-decoration-none" href="transferencias.html?barril=${b.id}">Transferir</a>` : "");
+    if (b.status === "em_uso") return engata ? `<button class="btn-ghost btn-ghost--danger" data-act="empty" data-id="${b.id}">Retirar barril</button>` : "";
     if (b.status === "esgotado") return `<span class="t-muted">Vazio (aguardando recolhimento)</span>`;
     if (b.status === "recolhido") return "";
     return `<span class="t-muted">Aguardando recebimento</span>`;
@@ -269,7 +276,7 @@
     if (btn.dataset.act === "empty") return retirar(id);
   });
 
-  document.getElementById("btnRecolher").addEventListener("click", recolher);
+  document.getElementById("btnRecolher")?.addEventListener("click", recolher);
 
   document.getElementById("btnExportStock")?.addEventListener("click", async () => {
     const r = await MC.run(() => MC.call("barris:exportStock", { unitId: ctx.unitId }));
@@ -310,7 +317,7 @@
   });
 
   // "Receber barris" do Painel do celular (barris.html?cadastrar=1): o cadastro à vista, com o cursor no código
-  if (new URLSearchParams(location.search).has("cadastrar")) {
+  if (cadastra && new URLSearchParams(location.search).has("cadastrar")) {
     document.getElementById("formBarril").closest(".panel").scrollIntoView({ block: "start" });
     document.getElementById("codigo").focus({ preventScroll: true });
   }
@@ -319,7 +326,6 @@
   q.addEventListener("input", () => { clearTimeout(t); t = setTimeout(load, 250); });
   status.addEventListener("change", load);
   ctx.onUnitChange = load;
-  loadChopes();
-  loadTamanhos();
+  if (cadastra) { loadChopes(); loadTamanhos(); }
   load();
 })();

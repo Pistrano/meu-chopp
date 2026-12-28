@@ -24,7 +24,7 @@
   let movs = [];
   const sorter = MC.sortable(document.querySelector("#tabMov table"), {
     0: (m) => m.criado_em, 1: (m) => m.codigo, 2: (m) => MC.OP_LABELS[m.operacao],
-    3: (m) => m.origem || ctx.config.fornecedor, 4: (m) => m.torneira_numero, 5: (m) => m.responsavel,
+    3: (m) => m.origem || ctx.config.fornecedor, 4: (m) => m.torneira_numero, 5: (m) => MC.quemFezTexto(m.responsavel, m.responsavel_conta),
   }, { key: "historico", onChange: () => render() });
 
   function render() {
@@ -37,7 +37,7 @@
             <td>${MC.fmtDate(m.criado_em)}${m.lancado_em ? `<br><span class="tag-horario tag-horario--hist" title="Lançado com horário em ${MC.esc(MC.fmtDate(m.lancado_em))}">horário informado</span>` : ""}</td>
             <td><span class="t-strong">#${MC.esc(m.codigo)}</span><br><span class="t-muted">${MC.esc(MC.chopeLabel(m))}</span></td>
             <td><span class="op-badge op-badge--${m.operacao}">${MC.OP_LABELS[m.operacao]}</span></td>
-            <td>${rota}</td><td>${m.torneira_numero ? `Torneira ${m.torneira_numero}` : '<span class="t-muted">—</span>'}</td><td>${MC.esc(m.responsavel)}</td><td class="t-muted">${MC.esc(m.observacao || "")}</td></tr>`;
+            <td>${rota}</td><td>${m.torneira_numero ? `Torneira ${m.torneira_numero}` : '<span class="t-muted">—</span>'}</td><td>${MC.quemFez(m.responsavel, m.responsavel_conta)}</td><td class="t-muted">${MC.esc(m.observacao || "")}</td></tr>`;
         }).join("")
       : `<tr><td colspan="7" class="table-empty">Nenhuma movimentação encontrada com estes filtros.</td></tr>`;
   }
