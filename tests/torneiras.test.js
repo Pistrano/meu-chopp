@@ -161,7 +161,9 @@ describe("unidades, torneiras, engate e retirada", { skip: SEM_BANCO }, () => {
     const t = await tapByNumber(u.centro, 1);
     assert.equal(t.ocupada, true);
     assert.equal(t.codigo, "B1");
-    assert.equal(t.engatado_por, "Maria");
+    // Maria é operadora (cargo de quiosque) e a unidade não tem funcionários: "Não informado, pela conta Maria"
+    assert.equal(t.engatado_por, null);
+    assert.equal(t.engatado_por_conta, "Maria");
     assert.equal((await admin.ok("units:adminList")).find((x) => x.id === u.centro).torneirasOcupadas, 1);
     // a tela de engate mostra a torneira 1 como ocupada pelo B1
     const opcoes = await maria.ok("taps:forBarril", { barrilId: ids.B2 });
@@ -253,11 +255,12 @@ describe("unidades, torneiras, engate e retirada", { skip: SEM_BANCO }, () => {
     const h = await historyOf(admin, u.centro, "B1");
     const eng = h.find((m) => m.operacao === "utilizacao");
     const ret = h.find((m) => m.operacao === "esgotado");
-    assert.equal(eng.responsavel, "Maria");
+    assert.equal(eng.usuario, "Maria");
+    assert.equal(eng.responsavel_conta, "Maria"); // conta do quiosque, sem funcionário: "Não informado, pela conta Maria"
     assert.equal(eng.origem, "Louvada Estação Cuiabá");
     assert.equal(eng.torneira_numero, 1);
     assert.match(eng.criado_em, /^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}$/);
-    assert.equal(ret.responsavel, "Maria");
+    assert.equal(ret.usuario, "Maria");
     assert.equal(ret.torneira_numero, 1);
     assert.match(ret.observacao, /Retirado da Torneira 1/);
     const csv = (await admin.ok("history:export", { unitId: u.centro, q: "B1" })).csv;

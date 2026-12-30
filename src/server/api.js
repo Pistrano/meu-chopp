@@ -23,23 +23,90 @@ const handlers = new Map();   // canal -> { fn, auth, perm }
 
 const CARGO_LABEL = { admin: "Administrador", gerente: "Gerente", operador: "Operador" };
 
-/* ---------- Permissões (num lugar só) ----------
-   O que cada cargo pode fazer além do dia a dia (barris, engates, transferências, histórico e relatório),
-   que é de todos. As rotas pedem uma permissão com handle(canal, fn, { perm }) e as telas perguntam com MC.pode(). */
-const PERMISSOES_TODAS = ["usuarios", "unidades", "auditoria", "exportar", "catalogo:editar", "funcionarios", "vendas", "torneiras:horario"];
-const PERMISSOES = {
-  admin: PERMISSOES_TODAS,
-  gerente: ["catalogo:editar", "funcionarios", "vendas", "torneiras:horario"],
-  operador: [],
+/* ---------- Acesso de cada cargo (num lugar só) ----------
+   Cada cargo (tabela cargos) guarda as chaves marcadas na tela Usuários: as abas do menu ("aba:" + o id da aba no NAV
+   de layout.js) e, dentro de cada aba, as ações. ACESSO_GERAIS valem em todas as abas.
+   - Administrador (base "admin") tem tudo, sempre, pelo código (o que está gravado nele não conta) e não é editado.
+   - Ação de uma aba desmarcada não vale, mesmo que esteja gravada.
+   - As rotas pedem com handle(canal, fn, { aba, perm }): aba = a pessoa precisa ver pelo menos uma destas abas;
+     perm = precisa ter esta ação (ou todas, numa lista). As telas perguntam com MC.pode(), igual. */
+const ACESSO_ABAS = [
+  { id: "aba:dashboard", nome: "Painel", principal: true, acoes: [] },
+  { id: "aba:barris", nome: "Barris", principal: true, acoes: [
+    { id: "barris:cadastrar", nome: "Cadastrar barris que chegaram" },
+    { id: "barris:recolher", nome: "Marcar barris recolhidos pela fábrica" }] },
+  { id: "aba:torneiras", nome: "Torneiras", principal: true, acoes: [
+    { id: "torneiras:engatar", nome: "Engatar e retirar barris" },
+    { id: "torneiras:horario", nome: "Lançar com horário", dica: "Engate e retirada que não foram lançados na hora" }] },
+  { id: "aba:historico", nome: "Histórico", principal: true, acoes: [
+    { id: "auditoria", nome: "Ver a auditoria", dica: "Quem entrou, criou e apagou o quê" }] },
+  { id: "aba:catalogo", nome: "Chopes", acoes: [
+    { id: "catalogo:editar", nome: "Editar chopes, preços e tamanhos", dica: "Sem isto, cadastra chope novo só com o nome" }] },
+  { id: "aba:relatorio", nome: "Relatório de barris", acoes: [] },
+  { id: "aba:perdas", nome: "Relatório de perdas", acoes: [] },
+  { id: "aba:transferencias", nome: "Transferências", acoes: [
+    { id: "transferencias:enviar", nome: "Enviar e receber barris" }] },
+  { id: "aba:pesagem", nome: "Pesagem", acoes: [
+    { id: "pesagem:pesar", nome: "Pesar e fazer inventário", dica: "Inclui cadastrar a tara de um vasilhame novo" },
+    { id: "pesagem:taras", nome: "Editar, desativar e apagar taras" }] },
+  { id: "aba:vendas", nome: "Vendas", acoes: [
+    { id: "vendas", nome: "Importar e cancelar planilhas de vendas" }] },
+  { id: "aba:funcionarios", nome: "Funcionários", acoes: [
+    { id: "funcionarios", nome: "Cadastrar e desativar funcionários" }] },
+  { id: "aba:quiosques", nome: "Unidades", acoes: [
+    { id: "unidades", nome: "Cadastrar unidades e torneiras" }] },
+  { id: "aba:usuarios", nome: "Usuários", acoes: [
+    { id: "usuarios", nome: "Criar, editar e apagar usuários", dica: "Os cargos ficam só com o Administrador" }] },
+];
+const ACESSO_GERAIS = [
+  { id: "dinheiro", nome: "Ver valores em dinheiro (R$)", dica: "Custo do litro e perda em R$ no Painel, nos relatórios e nos chopes" },
+  { id: "exportar", nome: "Exportar CSV", dica: "Nos relatórios, no Histórico e no estoque" },
+];
+// "cargos" (criar e editar cargos) não aparece na tela: só o Administrador tem
+const PERM_CARGOS = "cargos";
+const ACESSO_TODAS = [...ACESSO_ABAS.flatMap((a) => [a.id, ...a.acoes.map((x) => x.id)]), ...ACESSO_GERAIS.map((g) => g.id)];
+const ABA_DA_ACAO = Object.fromEntries(ACESSO_ABAS.flatMap((a) => a.acoes.map((x) => [x.id, a.id])));
+// O acesso de hoje dos cargos de fábrica (o "Voltar ao padrão" e as sementes do SQL)
+const ACESSO_OPERADOR = ["aba:dashboard", "aba:barris", "barris:cadastrar", "barris:recolher", "aba:torneiras", "torneiras:engatar",
+  "aba:historico", "aba:catalogo", "aba:relatorio", "aba:perdas", "aba:transferencias", "transferencias:enviar", "aba:pesagem", "pesagem:pesar"];
+const ACESSO_PADRAO = {
+  admin: ACESSO_TODAS,
+  gerente: [...ACESSO_OPERADOR, "torneiras:horario", "catalogo:editar", "pesagem:taras", "aba:vendas", "vendas",
+    "aba:funcionarios", "funcionarios", "dinheiro"],
+  operador: ACESSO_OPERADOR,
 };
-const pode = (user, perm) => !!user && (PERMISSOES[user.cargo] || []).includes(perm);
+// Em ordem: as abas com as ações embaixo, depois as gerais
+const ordenarAcesso = (lista) => { const s = new Set(lista); return ACESSO_TODAS.filter((k) => s.has(k)); };
+/* O que o cargo pode de verdade: Administrador tudo (e cargos); os outros, o que está marcado, sem as ações de aba desmarcada */
+function acessoEfetivo(cargo) {
+  if (!cargo) return [];
+  if (cargo.base === "admin") return [...ACESSO_TODAS, PERM_CARGOS];
+  const s = new Set(cargo.acesso || []);
+  return ACESSO_TODAS.filter((k) => s.has(k) && (!ABA_DA_ACAO[k] || s.has(ABA_DA_ACAO[k])));
+}
+// perm: uma chave ou uma lista (todas precisam estar no acesso)
+const pode = (user, perm) => !!user && (Array.isArray(perm) ? perm : [perm]).every((p) => (user.permissoes || []).includes(p));
+// aba: uma aba ou uma lista (basta uma)
+const veAba = (user, aba) => !!user && (Array.isArray(aba) ? aba : [aba]).some((a) => (user.permissoes || []).includes(a));
+
+/* O cargo vem junto do usuário pelo embed cargos!cargo_id (usuarios tem FK para cargos e cargos.atualizado_por para
+   usuarios: sem o "!cargo_id" o PostgREST não sabe qual das duas usar). */
+const CARGO_EMBED = "cargos!cargo_id(id, nome, base, acesso, quiosque)";
+const USUARIO_SELECT = `*, ${CARGO_EMBED}`;
+// Sem o cargo no embed (não deveria acontecer depois do SQL), vale o cargo de fábrica de usuarios.cargo
+const cargoDoUsuario = (u) => (u && u.cargos) || {
+  id: null, nome: CARGO_LABEL[u && u.cargo] || "Operador", base: (u && u.cargo) || "operador",
+  acesso: ACESSO_PADRAO[u && u.cargo] || ACESSO_OPERADOR, quiosque: !u || u.cargo === "operador",
+};
+// Conta que gravou a ação, para "Quem fez": o nome e se o cargo dela é de quiosque (conta compartilhada)
+const CONTA = "nome, cargos!cargo_id(quiosque)";
 
 /* ---------- Infraestrutura ---------- */
-// Sessão sem uso: administrador e gerente (contas pessoais) saem após 15 min. Operador é a conta compartilhada do
-// celular do quiosque, que fica parado boa parte do dia: sai após 12 h (quem fez cada ação é escolhido na própria ação).
+// Sessão sem uso: contas pessoais saem após 15 min. Cargo de quiosque (a conta compartilhada do celular da loja, que fica
+// parado boa parte do dia) sai após 12 h: quem fez cada ação é escolhido na própria ação.
 const IDLE_MS = 15 * 60 * 1000;
-const IDLE_OPERADOR_MS = 12 * 60 * 60 * 1000;
-const idleDe = (user) => (user && user.cargo === "operador" ? IDLE_OPERADOR_MS : IDLE_MS);
+const IDLE_QUIOSQUE_MS = 12 * 60 * 60 * 1000;
+const idleDe = (user) => (user && user.quiosque ? IDLE_QUIOSQUE_MS : IDLE_MS);
 const MAX_FALHAS = 5;                     // tentativas erradas antes de bloquear
 const BLOQUEIO_MS = 15 * 60 * 1000;       // duração do bloqueio
 const PERMITIDOS_TROCA = new Set(["auth:me", "session:bootstrap", "auth:logout", "auth:ping", "auth:completeProfile"]);
@@ -94,9 +161,11 @@ class AppError extends Error {
 }
 
 /* auth: true exige sessão; false dispensa; "opcional" usa a sessão se houver uma válida (ex.: config:get na tela de login).
-   perm: permissão que o cargo precisa ter (tabela PERMISSOES); sem perm, qualquer usuário logado. */
-function handle(channel, fn, { auth = true, perm = null } = {}) {
-  handlers.set(channel, { fn, auth, perm });
+   aba: a pessoa precisa ver esta aba (numa lista, basta uma delas). perm: precisa ter esta ação (numa lista, todas).
+   Sem aba nem perm, qualquer usuário logado. As chaves estão em ACESSO_ABAS. */
+function handle(channel, fn, { auth = true, perm = null, aba = null } = {}) {
+  const abas = aba === null ? null : (Array.isArray(aba) ? aba : [aba]).map((a) => `aba:${a}`);
+  handlers.set(channel, { fn, auth, perm, abas });
 }
 
 /* Converte erro do Supabase/Postgres em erro do app.
@@ -150,8 +219,8 @@ async function audit(ctx, acao, detalhe, userId) {
 /* ---------- Sessões ----------
    Cada login vira uma linha em public.sessoes com o hash SHA-256 do token (o token em si só existe no cookie
    mc_session). Assim a sessão sobrevive a uma atualização do servidor, e desativar um usuário derruba a sessão dele.
-   Cache em memória: a sessão lida do banco vale 60 s. Depois disso é relida junto com os dados atuais do usuário,
-   então mudança de nome, cargo ou senha vale em até 60 s. ultima_atividade vai para o banco no máximo uma vez por minuto. */
+   Cache em memória: a sessão lida do banco vale 60 s. Depois disso é relida junto com os dados atuais do usuário e do
+   cargo, então mudança de nome, cargo, acesso do cargo ou senha vale em até 60 s. ultima_atividade vai para o banco no máximo uma vez por minuto. */
 const CACHE_SESSAO_MS = 60 * 1000;
 const GRAVA_ATIVIDADE_MS = 60 * 1000;
 const sessionCache = new Map(); // hash do token -> { hash, usuarioId, ativo, user, ultimaAtividade, gravadaEm, lidaEm }
@@ -165,7 +234,7 @@ async function buscarSessao(token) {
   const c = sessionCache.get(hash);
   if (c && agora - c.lidaEm < CACHE_SESSAO_MS) return c;
   const r = await supabase.from("sessoes")
-    .select("ultima_atividade, usuarios(id, nome, email, usuario, cargo, ativo, trocar_senha)")
+    .select(`ultima_atividade, usuarios(id, nome, email, usuario, cargo, cargo_id, ativo, trocar_senha, ${CARGO_EMBED})`)
     .eq("token_hash", hash).maybeSingle();
   dbError(r.error);
   if (!r.data || !r.data.usuarios) { sessionCache.delete(hash); return null; }
@@ -217,6 +286,10 @@ async function encerrarSessoes(usuarioId, { excetoToken } = {}) {
 function recarregarSessoes(usuarioId) {
   for (const [hash, rec] of sessionCache) if (rec.usuarioId === usuarioId) sessionCache.delete(hash);
 }
+/* O acesso de um cargo mudou: as pessoas desse cargo já usam o acesso novo na próxima chamada */
+function recarregarSessoesDoCargo(cargoId) {
+  for (const [hash, rec] of sessionCache) if (rec.user && rec.user.cargoId === cargoId) sessionCache.delete(hash);
+}
 
 /* Esquece as unidades liberadas guardadas em todas as sessões (ver allowedUnitIds): uma unidade foi criada, ativada
    ou desativada, e isso muda o que cada um vê */
@@ -229,7 +302,7 @@ function esquecerUnidadesDasSessoes() {
 async function dispatch(channel, payload, token, meta = {}) {
   const entry = handlers.get(channel);
   if (!entry) return { body: { ok: false, error: "Operação desconhecida.", code: "NOT_FOUND" } };
-  const { fn, auth, perm } = entry;
+  const { fn, auth, perm, abas } = entry;
   const ctx = { session: null, sessionAction: null, clientIp: meta.ip || "", token: token || null };
 
   let body;
@@ -259,7 +332,8 @@ async function dispatch(channel, payload, token, meta = {}) {
         throw new AppError("Defina sua senha para continuar.", "MUST_CHANGE");
       await marcarAtividade(rec);
     }
-    if (perm && !pode(ctx.session, perm)) throw new AppError("Você não tem permissão para esta ação.");
+    if ((abas && !veAba(ctx.session, abas)) || (perm && !pode(ctx.session, perm)))
+      throw new AppError("Você não tem permissão para esta ação.");
     const data = await fn(payload || {}, ctx);
     body = { ok: true, data };
   } catch (err) {
@@ -297,18 +371,19 @@ async function dispatch(channel, payload, token, meta = {}) {
 
 /* Limpa as sessões vencidas: as do banco (com 1 min de folga, porque ultima_atividade pode estar até
    1 min atrás da memória) e as do cache. No banco: paradas há mais de 12 h (o maior prazo) e, das contas
-   de administrador e gerente, paradas há mais de 15 min. */
+   pessoais (cargo que não é de quiosque), paradas há mais de 15 min. */
 setInterval(async () => {
   const agora = Date.now();
   const antes = (ms) => new Date(agora - ms - GRAVA_ATIVIDADE_MS).toISOString();
   for (const [h, r] of sessionCache) if (agora - r.ultimaAtividade > idleDe(r.user) + GRAVA_ATIVIDADE_MS) sessionCache.delete(h);
   try {
-    let { error } = await supabase.from("sessoes").delete().lt("ultima_atividade", antes(IDLE_OPERADOR_MS));
+    let { error } = await supabase.from("sessoes").delete().lt("ultima_atividade", antes(IDLE_QUIOSQUE_MS));
     if (error) return console.error("[sessoes] limpeza:", error.message);
-    const pessoais = await supabase.from("usuarios").select("id").neq("cargo", "operador");
-    if (pessoais.error) return console.error("[sessoes] limpeza:", pessoais.error.message);
-    if (!pessoais.data.length) return;
-    ({ error } = await supabase.from("sessoes").delete().in("usuario_id", pessoais.data.map((u) => u.id)).lt("ultima_atividade", antes(IDLE_MS)));
+    const todos = await supabase.from("usuarios").select(`id, cargo, ${CARGO_EMBED}`);
+    if (todos.error) return console.error("[sessoes] limpeza:", todos.error.message);
+    const pessoais = todos.data.filter((u) => !cargoDoUsuario(u).quiosque || cargoDoUsuario(u).base === "admin");
+    if (!pessoais.length) return;
+    ({ error } = await supabase.from("sessoes").delete().in("usuario_id", pessoais.map((u) => u.id)).lt("ultima_atividade", antes(IDLE_MS)));
     if (error) console.error("[sessoes] limpeza:", error.message);
   } catch (err) {
     console.error("[sessoes] limpeza:", err.message);
@@ -421,17 +496,17 @@ async function emailTaken(email, exceptId = 0) {
 }
 
 async function findUserByIdent(ident) {
-  let r = await supabase.from("usuarios").select("*").eq("email", ident).maybeSingle();
+  let r = await supabase.from("usuarios").select(USUARIO_SELECT).eq("email", ident).maybeSingle();
   dbError(r.error);
   if (!r.data) {
-    r = await supabase.from("usuarios").select("*").eq("usuario", ident).maybeSingle();
+    r = await supabase.from("usuarios").select(USUARIO_SELECT).eq("usuario", ident).maybeSingle();
     dbError(r.error);
   }
   return r.data;
 }
 
 async function getUserById(id) {
-  const r = await supabase.from("usuarios").select("*").eq("id", id).maybeSingle();
+  const r = await supabase.from("usuarios").select(USUARIO_SELECT).eq("id", id).maybeSingle();
   dbError(r.error);
   return r.data;
 }
@@ -442,10 +517,11 @@ async function getUserById(id) {
 // "ativos": só o engate em andamento de cada torneira (filtro retirado_em nulo em tapsOfUnit), não o histórico inteiro
 const TAPS_SELECT =
   "id, unidade_id, numero, ativo, ativos:engates(id, barril_id, engatado_em, retirado_em, engate_lancado_em, barris(codigo, estilo, chope_nome, tamanho_l, validade, status)," +
-  " usuarios!engatado_por(nome), funcionarios!engatado_func_id(nome))";
+  ` usuarios!engatado_por(${CONTA}), funcionarios!engatado_func_id(nome))`;
 
 function tapRow(t) {
   const e = (t.ativos || []).find((x) => x.retirado_em === null) || null;
+  const quem = e ? quemFezEngate(e) : { nome: null, conta: null };
   return {
     id: t.id,
     unidade_id: t.unidade_id,
@@ -454,7 +530,8 @@ function tapRow(t) {
     engate_id: e ? e.id : null,
     engatado_em: e ? fmtTs(e.engatado_em) : null,
     engatado_em_iso: e ? e.engatado_em : null,
-    engatado_por: e ? quemFezEngate(e) : null,
+    engatado_por: quem.nome,
+    engatado_por_conta: quem.conta, // sem funcionário, pela conta do quiosque: a tela mostra "Não informado"
     engate_lancado: !!(e && e.engate_lancado_em), // engate lançado com horário (o cartão mostra "horário informado")
     barril_id: e ? e.barril_id : null,
     codigo: e && e.barris ? e.barris.codigo : null,
@@ -488,7 +565,7 @@ async function activeEngateOfTap(torneiraId) {
 
 /* ---------- Acesso por quiosque ----------
    Administrador: todos os quiosques ativos.
-   Gerente e operador: somente os quiosques que um administrador liberou para eles.
+   Os outros cargos: somente os quiosques liberados para a pessoa na tela Usuários.
    O resultado fica guardado junto da sessão em memória e vale o mesmo que ela: até 60 s, ou até
    recarregarSessoes/encerrarSessoes (trocar unidades, cargo, desativar) ou esquecerUnidadesDasSessoes
    (unidade criada, ativada ou desativada). */
@@ -496,7 +573,7 @@ async function allowedUnitIds(ctx) {
   const rec = ctx.sessao && ctx.sessao.user === ctx.session ? ctx.sessao : null;
   if (rec && rec.unidades) return rec.unidades.slice();
   let ids;
-  if (ctx.session.cargo === "admin") {
+  if (ctx.session.admin) {
     ids = ok(await supabase.from("unidades").select("id").eq("ativo", true).order("id")).map((r) => r.id);
   } else {
     const rows = ok(
@@ -535,13 +612,13 @@ async function loadBarril(ctx, id) {
 }
 
 /* ---------- Quem fez a ação ----------
-   O celular de cada loja fica logado numa conta de operador compartilhada. Antes de salvar uma ação com barril,
-   a pessoa escolhe o próprio nome (funcionarioId): se a unidade da ação tem funcionários ativos, ele é obrigatório,
-   precisa estar ativo e cadastrado nessa unidade. Unidade sem funcionários: a ação passa sem (a loja não trava).
-   Administrador e gerente usam conta pessoal: a ação fica no nome da conta e o funcionarioId é ignorado.
-   Devolve o id para gravar (p_funcionario) ou null. */
+   O celular de cada loja fica logado numa conta compartilhada, de um cargo marcado como "Conta compartilhada do
+   quiosque". Antes de salvar uma ação com barril, a pessoa escolhe o próprio nome (funcionarioId): se a unidade da
+   ação tem funcionários ativos, ele é obrigatório, precisa estar ativo e cadastrado nessa unidade. Unidade sem
+   funcionários: a ação passa sem (a loja não trava). Conta pessoal (cargo sem a marca de quiosque): a ação fica no
+   nome da conta e o funcionarioId é ignorado. Devolve o id para gravar (p_funcionario) ou null. */
 async function funcionarioDaAcao(ctx, unitId, funcionarioId) {
-  if (ctx.session.cargo !== "operador") return null;
+  if (!ctx.session.quiosque) return null;
   const ativos = ok(
     await supabase.from("funcionario_unidades").select("funcionario_id, funcionarios!inner(ativo)")
       .eq("unidade_id", Number(unitId)).eq("funcionarios.ativo", true)
@@ -556,23 +633,44 @@ async function funcionarioDaAcao(ctx, unitId, funcionarioId) {
   if (!r.data.ativo) throw new AppError(`${r.data.nome} está desativado. Escolha outro nome.`, "FUNCIONARIO");
   throw new AppError(`${r.data.nome} não está cadastrado nesta unidade. Escolha outro nome.`, "FUNCIONARIO");
 }
-// Nome de quem fez: o funcionário escolhido ou, sem funcionário, o usuário da conta (como antes)
-const quemFez = (func, usuario) => (func && func.nome) || (usuario && usuario.nome) || null;
+/* Quem fez, num lugar só (Histórico, Painel, estoque, torneiras, transferências, pesagens e relatório de barris).
+   func: o funcionário escolhido; usuario: a conta que gravou, com o embed usuarios(CONTA). Devolve { nome, conta }:
+   - com funcionário: o nome dele;
+   - sem funcionário, por uma conta de quiosque (conta compartilhada da loja): nome nulo e conta = o nome da conta
+     (a tela mostra "Não informado", com "pela conta X" embaixo; o nome da loja não é de uma pessoa);
+   - sem funcionário, por uma conta pessoal: o nome da conta (como antes).
+   O quiosque é o do cargo de hoje da conta: movimentações antigas da conta do quiosque também mudam. */
+const contaDeQuiosque = (usuario) => !!(usuario && usuario.cargos && usuario.cargos.quiosque);
+function quemFez(func, usuario) {
+  if (func && func.nome) return { nome: func.nome, conta: null };
+  if (!usuario || !usuario.nome) return { nome: null, conta: null };
+  return contaDeQuiosque(usuario) ? { nome: null, conta: usuario.nome } : { nome: usuario.nome, conta: null };
+}
+// Para CSV: "Não informado, pela conta X" quando não há funcionário numa conta de quiosque
+const quemFezTexto = (q) => (q.nome || (q.conta ? `Não informado, pela conta ${q.conta}` : ""));
 /* Engate e retirada lançados com horário: quem fez é só o funcionário escolhido ("Não sei" = ninguém). A conta que lançou
    aparece à parte ("Engate lançado com horário por ..."), porque ela não fez o engate. */
-const quemFezEngate = (e) => (e.engate_lancado_em ? (e.funcionarios && e.funcionarios.nome) || null : quemFez(e.funcionarios, e.usuarios));
-const quemFezRetirada = (e) => (e.retirada_lancada_em ? (e.func_retirou && e.func_retirou.nome) || null : quemFez(e.func_retirou, e.retirou));
+const quemFezEngate = (e) => (e.engate_lancado_em ? { nome: (e.funcionarios && e.funcionarios.nome) || null, conta: null } : quemFez(e.funcionarios, e.usuarios));
+const quemFezRetirada = (e) => (e.retirada_lancada_em ? { nome: (e.func_retirou && e.func_retirou.nome) || null, conta: null } : quemFez(e.func_retirou, e.retirou));
 
 function publicUser(u) {
+  const cargo = cargoDoUsuario(u);
+  const admin = cargo.base === "admin";
+  const permissoes = acessoEfetivo(cargo);
+  const quiosque = !admin && !!cargo.quiosque;
   return {
     id: u.id,
     nome: u.nome,
     email: u.email || null,
     usuario: u.usuario,
-    cargo: u.cargo,
-    cargoLabel: CARGO_LABEL[u.cargo],
-    permissoes: PERMISSOES[u.cargo] || [],
-    inatividadeMs: idleDe(u), // a tela encerra a sessão depois desse tempo sem uso (o servidor confere de novo)
+    cargo: u.cargo,         // o cargo de fábrica (admin, gerente ou operador; cargo novo = operador), como antes
+    cargoId: cargo.id,
+    cargoLabel: cargo.nome,
+    admin,
+    quiosque,               // conta compartilhada: pergunta "Quem está fazendo?" e fica 12 h logada
+    permissoes,             // o acesso de verdade do cargo (MC.pode)
+    abas: permissoes.filter((k) => k.startsWith("aba:")).map((k) => k.slice(4)), // as abas do menu
+    inatividadeMs: quiosque ? IDLE_QUIOSQUE_MS : IDLE_MS, // a tela encerra a sessão depois desse tempo sem uso (o servidor confere de novo)
     iniciais: u.nome.trim().charAt(0).toUpperCase(),
     trocarSenha: !!u.trocar_senha || !u.email,
   };
@@ -585,7 +683,7 @@ async function queryMovements({ unitId, q, operacao, funcionarioId, limit, semPe
   let query = supabase
     .from("movimentacoes")
     .select(
-      "id, operacao, criado_em, lancado_em, observacao, torneira_numero, barris!inner(codigo, estilo, chope_nome), usuarios(nome), funcionarios(nome)," +
+      `id, operacao, criado_em, lancado_em, observacao, torneira_numero, barris!inner(codigo, estilo, chope_nome), usuarios(${CONTA}), funcionarios(nome),` +
       " origem:unidades!origem_unidade_id(nome), destino:unidades!destino_unidade_id(nome), pesagens(litros, metodo)"
     )
     .or(`origem_unidade_id.eq.${unit},destino_unidade_id.eq.${unit}`)
@@ -599,7 +697,7 @@ async function queryMovements({ unitId, q, operacao, funcionarioId, limit, semPe
   else if (semPesagens) query = query.neq("operacao", "pesagem");
   if (Number(funcionarioId)) query = query.eq("funcionario_id", Number(funcionarioId));
   const rows = ok(await query);
-  return rows.map((m) => ({
+  return rows.map((m) => { const quem = quemFez(m.funcionarios, m.usuarios); return {
     id: m.id,
     operacao: m.operacao,
     criado_em: fmtTs(m.criado_em),
@@ -609,7 +707,8 @@ async function queryMovements({ unitId, q, operacao, funcionarioId, limit, semPe
     codigo: m.barris ? m.barris.codigo : null,
     estilo: m.barris ? m.barris.estilo : null,
     chope_nome: m.barris ? m.barris.chope_nome : null,
-    responsavel: quemFez(m.funcionarios, m.usuarios), // coluna "Quem fez"
+    responsavel: quem.nome,        // coluna "Quem fez"
+    responsavel_conta: quem.conta, // sem funcionário, pela conta do quiosque: "Não informado, pela conta X"
     usuario: m.usuarios ? m.usuarios.nome : null,
     funcionario: m.funcionarios ? m.funcionarios.nome : null,
     origem: m.origem ? m.origem.nome : null,
@@ -617,7 +716,7 @@ async function queryMovements({ unitId, q, operacao, funcionarioId, limit, semPe
     // Retirado com chope e pesagem: os litros da pesagem e se foi estimado (sem balança)
     litros: m.pesagens ? Number(m.pesagens.litros) : null,
     estimado: m.pesagens ? m.pesagens.metodo === "estimativa" : null,
-  }));
+  }; });
 }
 
 function registerHandlers() {
@@ -661,11 +760,11 @@ function registerHandlers() {
     const newUser = ok(
       await supabase.from("usuarios")
         .insert({ nome: name, usuario: em, email: em, senha_hash: await hashPassword(senha), cargo: "admin", trocar_senha: false, ativo: true })
-        .select().single(),
+        .select("id").single(),
       "Este e-mail já está em uso."
     );
 
-    startSession(ctx, newUser);
+    startSession(ctx, await getUserById(newUser.id)); // com o cargo (Administrador, pelo gatilho do banco)
     await audit(ctx, "configuracao_inicial", `Administrador ${em} criado`);
     return ctx.session;
   }, { auth: false });
@@ -784,7 +883,7 @@ function registerHandlers() {
 
   // Destinos possíveis de uma transferência: só nomes dos quiosques ativos
   handle("units:all", async () =>
-    ok(await supabase.from("unidades").select("id, nome, nome_curto").eq("ativo", true).order("id"))
+    ok(await supabase.from("unidades").select("id, nome, nome_curto").eq("ativo", true).order("id")), { aba: ["transferencias", "usuarios"] }
   );
 
   handle("units:adminList", async () => {
@@ -794,7 +893,7 @@ function registerHandlers() {
     ]);
     const codigo = new Map(codigos.map((c) => [c.id, c.codigo_teknisa]));
     return rows.map((u) => ({ ...u, ativo: b2i(u.ativo), cnpjFormatado: formatCnpj(u.cnpj), codigo_teknisa: codigo.get(u.id) || null }));
-  }, { perm: "unidades" });
+  }, { aba: "quiosques" });
 
   /* Detalhes de uma unidade + suas torneiras (tela Unidades) */
   handle("units:details", async ({ id }) => {
@@ -803,7 +902,7 @@ function registerHandlers() {
     if (!r.data) throw new AppError("Unidade não encontrada.");
     const u = r.data;
     return { ...u, ativo: b2i(u.ativo), cnpjFormatado: formatCnpj(u.cnpj), torneiras: await tapsOfUnit(u.id, { usos: true }) };
-  }, { perm: "unidades" });
+  }, { aba: "quiosques" });
 
   /* Razão social, nome fantasia (coluna nome: o nome mostrado no app), CNPJ e endereço são obrigatórios
      ao cadastrar e ao editar. */
@@ -964,7 +1063,7 @@ function registerHandlers() {
       unidade: r.data,
       torneiras,
     };
-  });
+  }, { perm: "torneiras:engatar" });
 
   // Aba Torneiras: situação de cada torneira ativa da unidade (qualquer usuário com acesso à unidade)
   handle("taps:board", async ({ unitId }, ctx) => {
@@ -987,10 +1086,12 @@ function registerHandlers() {
         engatado_em: t.engatado_em,
         engatado_em_iso: t.engatado_em_iso,
         engatado_por: t.engatado_por,
+        engatado_por_conta: t.engatado_por_conta,
+        engate_lancado: t.engate_lancado, // o cartão mostra "horário informado"
       }));
     // "agora" = relógio do servidor, para o "há quanto tempo"; "fuso" = fuso da operação (o "Lançar com horário" usa)
     return { agora: new Date().toISOString(), fuso: TZ, torneiras };
-  });
+  }, { aba: ["dashboard", "torneiras"] });
 
   // Últimos 50 engates de uma torneira, do mais recente para o mais antigo
   handle("taps:history", async ({ torneiraId }, ctx) => {
@@ -998,8 +1099,8 @@ function registerHandlers() {
     await assertUnit(ctx, t.unidade_id);
     const rows = ok(
       await supabase.from("engates")
-        .select("id, engatado_em, retirado_em, barris(codigo, estilo, chope_nome), usuarios!engatado_por(nome)," +
-          " retirou:usuarios!retirado_por(nome), funcionarios!engatado_func_id(nome), func_retirou:funcionarios!retirado_func_id(nome)," +
+        .select(`id, engatado_em, retirado_em, barris(codigo, estilo, chope_nome), usuarios!engatado_por(${CONTA}),` +
+          ` retirou:usuarios!retirado_por(${CONTA}), funcionarios!engatado_func_id(nome), func_retirou:funcionarios!retirado_func_id(nome),` +
           " engate_lancado_em, retirada_lancada_em, eng_lancou:usuarios!engate_lancado_por(nome), ret_lancou:usuarios!retirada_lancada_por(nome)")
         .eq("torneira_id", t.id)
         .order("engatado_em", { ascending: false })
@@ -1009,7 +1110,10 @@ function registerHandlers() {
     return {
       torneira: { id: t.id, numero: t.numero },
       agora: new Date().toISOString(),
-      engates: rows.map((e) => ({
+      engates: rows.map((e) => {
+        const eng = quemFezEngate(e);
+        const ret = e.retirado_em ? quemFezRetirada(e) : { nome: null, conta: null };
+        return {
         codigo: e.barris ? e.barris.codigo : null,
         chope_nome: e.barris ? e.barris.chope_nome : null,
         estilo: e.barris ? e.barris.estilo : null,
@@ -1017,14 +1121,17 @@ function registerHandlers() {
         engatado_em_iso: e.engatado_em,
         retirado_em: fmtTs(e.retirado_em),
         retirado_em_iso: e.retirado_em || null,
-        engatado_por: quemFezEngate(e),
-        retirado_por: e.retirado_em ? quemFezRetirada(e) : null,
+        engatado_por: eng.nome,
+        engatado_por_conta: eng.conta,
+        retirado_por: ret.nome,
+        retirado_por_conta: ret.conta,
         // Lançados com horário: quem lançou e quando (nulo = lançado na hora)
         engate_lancado: e.engate_lancado_em ? { por: e.eng_lancou ? e.eng_lancou.nome : null, em: fmtTs(e.engate_lancado_em) } : null,
         retirada_lancada: e.retirada_lancada_em ? { por: e.ret_lancou ? e.ret_lancou.nome : null, em: fmtTs(e.retirada_lancada_em) } : null,
-      })),
+        };
+      }),
     };
-  });
+  }, { aba: "torneiras" });
 
   /* Lançar com horário (administrador e gerente, permissão torneiras:horario): troca de barril, só retirada ou só
      engate que não foram lançados na hora, gravados com o horário em que aconteceram (dia e hora no fuso da operação,
@@ -1081,9 +1188,9 @@ function registerHandlers() {
   /* ======== Chopes, tamanhos de barril e custo por litro ========
      O chope tem só o nome. A tabela estilos e a coluna barris.estilo ficam no banco: barris.estilo recebe o nome do
      chope, e o barril antigo sem chope do catálogo aparece pelo estilo gravado nele.
-     Cadastrar chope: qualquer usuário logado (direto do cadastro de barril). Editar, desativar, apagar, preços e
-     tamanhos de barril: permissão catalogo:editar (administrador e gerente). Quem não tem essa permissão não recebe
-     custos em nenhuma resposta: o operador cria o chope só com o nome e ele fica "Sem preço". */
+     Cadastrar chope: quem vê a aba Chopes ou cadastra barris (direto do cadastro de barril). Editar, desativar, apagar
+     e tamanhos de barril: catalogo:editar. Preços: catalogo:editar e dinheiro (ver R$). Sem as duas, nenhuma resposta
+     traz custo: a pessoa cria o chope só com o nome e ele fica "Sem preço". */
   const cleanCatalogName = (value, tipo) => {
     const nome = String(value || "").trim().replace(/\s+/g, " ");
     if (nome.length < 2 || nome.length > 60) throw new AppError(`O nome do ${tipo} deve ter de 2 a 60 caracteres.`);
@@ -1141,7 +1248,7 @@ function registerHandlers() {
     const usos = await Promise.all(rows.map((t) =>
       supabase.from("barris").select("id", { count: "exact", head: true }).eq("tamanho_l", t.litros)));
     return rows.map((t, i) => { dbError(usos[i].error); return { ...t, barris: usos[i].count || 0 }; });
-  });
+  }, { aba: ["barris", "catalogo", "pesagem"] });
 
   handle("tamanhos:create", async ({ litros, prefixo }, ctx) => {
     const n = cleanLitros(litros);
@@ -1299,11 +1406,11 @@ function registerHandlers() {
      (vendas importadas), para a tela Chopes. */
   handle("chopes:list", async (p, ctx) => {
     const q = p || {};
-    const editar = pode(ctx.session, "catalogo:editar");
+    const precos = pode(ctx.session, ["catalogo:editar", "dinheiro"]);
     let query = supabase.from("chopes").select("id, nome, ativo, preco_por_tamanho").order("nome");
     if (!wantsAll(q, ctx)) query = query.eq("ativo", true);
     const rows = ok(await query);
-    if (!editar || !q.custos) return rows.map((c) => ({ id: c.id, nome: c.nome, ativo: b2i(c.ativo) }));
+    if (!precos || !q.custos) return rows.map((c) => ({ id: c.id, nome: c.nome, ativo: b2i(c.ativo) }));
     const hoje = hojeTZ();
     const [tamanhos, linhas, vendas] = await Promise.all([
       tamanhosAtivos(), linhasCusto(rows.map((c) => c.id)), vendasPorLitro(ctx, inicioDoDia(somaDias(hoje, -29))),
@@ -1313,13 +1420,16 @@ function registerHandlers() {
       custo: resumoCusto(c, linhas.filter((l) => l.chope_id === c.id), tamanhos, hoje),
       venda: vendas.get(c.id) || null,
     }));
-  });
+  }, { aba: ["barris", "catalogo"] });
 
-  // Quem edita o catálogo informa o preço junto (obrigatório). Os outros cargos criam só com o nome: os preços são ignorados.
+  /* Quem edita o catálogo e vê R$ informa o preço junto (obrigatório). Os outros criam só com o nome: os preços são
+     ignorados. Sem a aba Chopes, só quem cadastra barris (o chope novo sai do cadastro de barril). */
   handle("chopes:create", async (p, ctx) => {
     const q = p || {};
+    if (!veAba(ctx.session, "aba:catalogo") && !pode(ctx.session, "barris:cadastrar"))
+      throw new AppError("Você não tem permissão para esta ação.");
     const n = cleanCatalogName(q.nome, "chope");
-    const editar = pode(ctx.session, "catalogo:editar");
+    const editar = pode(ctx.session, ["catalogo:editar", "dinheiro"]);
     const lido = editar ? await lerPrecos(q) : null;
     await catalogNameTaken("chopes", "chope", n);
     const row = ok(
@@ -1330,7 +1440,7 @@ function registerHandlers() {
     await audit(ctx, "chope_criado", n);
     if (lido) await gravarPrecos(ctx, row, lido);
     return { id: row.id, nome: row.nome };
-  });
+  }, { aba: ["barris", "catalogo"] });
 
   /* Preços de um chope para o formulário: o que vale hoje nos dois modos (custoLitro do preço único e precos, um por
      tamanho ativo), para a pessoa poder trocar de modo, e o histórico, do mais novo para o mais antigo. */
@@ -1354,13 +1464,13 @@ function registerHandlers() {
         criadoEm: fmtTs(l.criado_em), criadoPor: l.usuarios ? l.usuarios.nome : null,
       })),
     };
-  }, { perm: "catalogo:editar" });
+  }, { perm: ["catalogo:editar", "dinheiro"] });
 
   // Salvar preços: grava linhas novas, sem apagar as antigas. Dá para trocar entre preço único e por tamanho.
   handle("chopes:precos", async (p, ctx) => {
     const c = await loadChope((p || {}).id);
     return gravarPrecos(ctx, c, await lerPrecos(p || {}));
-  }, { perm: "catalogo:editar" });
+  }, { perm: ["catalogo:editar", "dinheiro"] });
 
   // Renomear o chope atualiza chope_nome e estilo de todos os barris dele (barris.estilo guarda o nome do chope)
   handle("chopes:update", async ({ id, nome }, ctx) => {
@@ -1405,7 +1515,7 @@ function registerHandlers() {
     const stats = await rpc("fn_dashboard_stats_v2", { p_unit: unit });
     const semFuncionarios = await semFuncionariosDe(ctx, unit);
     return { stats, movimentacoes: await queryMovements({ unitId: unit, limit: 8, semPesagens: true }), semFuncionarios };
-  });
+  }, { aba: "dashboard" });
 
   /* Alertas do sino e do "Precisa de atenção" do Painel do celular (montados em alertas.js, na ordem: validade, com os
      vencidos primeiro; transferências pendentes; vazios aguardando recolhimento; estoque baixo).
@@ -1461,7 +1571,7 @@ function registerHandlers() {
         torneira_numero: ativo && ativo.torneiras ? ativo.torneiras.numero : null,
       };
     });
-  });
+  }, { aba: ["dashboard", "barris", "torneiras", "pesagem", "transferencias"] });
 
   /* Leitura da etiqueta (Torneiras e Transferências): o barril pelo código, em qualquer situação, para a tela dizer
      por que não dá para usar (outra unidade, engatado, em transferência, vazio, recolhido) em vez de só "não achei".
@@ -1528,13 +1638,13 @@ function registerHandlers() {
       // A unidade aberta primeiro, depois as outras; dentro delas, pelo código
       .sort((a, b) => (b.unidade_id === unit) - (a.unidade_id === unit) ||
         String(a.codigo).localeCompare(String(b.codigo), "pt-BR", { numeric: true }));
-  });
+  }, { aba: ["dashboard", "torneiras", "pesagem", "transferencias"] });
 
   handle("barris:exportStock", async ({ unitId }, ctx) => {
     const unit = await resolveUnit(ctx, unitId);
     const rows = ok(await supabase.from("barris")
       .select("codigo, chope_nome, estilo, tamanho_l, validade, status, saldo_l, saldo_estimado, unidades(nome_curto), engates(retirado_em, torneiras(numero))," +
-        " movimentacoes(id, usuarios(nome), funcionarios(nome))")
+        ` movimentacoes(id, usuarios(${CONTA}), funcionarios(nome))`)
       .eq("unidade_id", unit)
       .neq("status", "recolhido")
       .order("codigo", { ascending: true })
@@ -1552,7 +1662,7 @@ function registerHandlers() {
       const ultima = (b.movimentacoes || []).reduce((a, m) => (!a || m.id > a.id ? m : a), null);
       return ["#" + b.codigo, b.chope_nome || b.estilo, b.tamanho_l, situacaoTexto(b, labels), b.validade,
         b.unidades ? b.unidades.nome_curto : "", engate && engate.torneiras ? `Torneira ${engate.torneiras.numero}` : "",
-        ultima ? quemFez(ultima.funcionarios, ultima.usuarios) : ""]
+        ultima ? quemFezTexto(quemFez(ultima.funcionarios, ultima.usuarios)) : ""]
         .map(esc).join(";");
     });
     await audit(ctx, "relatorio_estoque_exportado", `${rows.length} barris`);
@@ -1561,7 +1671,7 @@ function registerHandlers() {
       csv: "\uFEFF" + [header.map(esc).join(";"), ...lines].join("\r\n"),
       total: rows.length,
     };
-  }, { perm: "exportar" });
+  }, { aba: "barris", perm: "exportar" });
 
   /* Entrada do barril: chope do catálogo + tamanho cadastrado e ativo + validade informada (olhando a data no barril).
      A fn_barril_entrada confere o tamanho e grava o barril (com barris.estilo = nome do chope), a movimentação e a
@@ -1585,7 +1695,7 @@ function registerHandlers() {
       p_funcionario: func,
     });
     return { id: Number(id) };
-  });
+  }, { perm: "barris:cadastrar" });
 
   /* Engate (início de uso): disponível → em uso, sempre em uma torneira livre da unidade do barril.
      A função SQL faz todas as verificações e gravações numa única transação. */
@@ -1618,7 +1728,7 @@ function registerHandlers() {
         `Barril #${b.codigo} (validade ${dia}/${mes}/${ano}) engatado vencido na Torneira ${r.torneira} (${r.unidade})`);
     }
     return r;
-  });
+  }, { perm: "torneiras:engatar" });
 
   /* Retirada (o barril sai da torneira quando o chopp acaba): em uso → vazio (status esgotado).
      A torneira vem do engate registrado — nunca é escolhida pelo usuário — e é liberada aqui. */
@@ -1626,7 +1736,7 @@ function registerHandlers() {
     const b = await loadBarril(ctx, id);
     const func = await funcionarioDaAcao(ctx, b.unidade_id, funcionarioId);
     return rpc("fn_barril_esgotar", { p_barril: b.id, p_usuario: ctx.session.id, p_funcionario: func });
-  });
+  }, { perm: "torneiras:engatar" });
 
   /* Retirada com chope: o barril sai da torneira e volta para o estoque com o que sobrou, medido na balança
      (metodo "balanca": pesoBruto em kg e taraId; sem tara para o tamanho, taraNovaKg cadastra a primeira) ou estimado
@@ -1638,7 +1748,7 @@ function registerHandlers() {
     return rpc("fn_barril_retirar_com_chope", {
       p_barril: b.id, p_usuario: ctx.session.id, p_funcionario: func, ...argsMedida(p),
     });
-  });
+  }, { perm: "torneiras:engatar" });
 
   /* Barris vazios da unidade para o recolhimento, com há quantos dias cada um está vazio */
   handle("barris:emptyList", async ({ unitId }, ctx) => {
@@ -1655,7 +1765,7 @@ function registerHandlers() {
       const desde = Math.max(...(vazio.length ? vazio : datas).map((m) => m.t), 0) || null;
       return { ...b, vazio_desde: desde ? fmtTs(desde) : null, dias: desde ? Math.floor((agora - desde) / 86400000) : null };
     });
-  });
+  }, { aba: "barris" });
 
   /* Recolhimento: a fábrica leva os vasilhames vazios. Vários de uma vez, tudo ou nada (fn_barris_recolher).
      Se o mesmo vasilhame voltar, é um cadastro novo com o mesmo código. */
@@ -1668,7 +1778,7 @@ function registerHandlers() {
     const func = await funcionarioDaAcao(ctx, unit, funcionarioId);
     const codigos = await rpc("fn_barris_recolher", { p_barris: lista, p_unidade: unit, p_usuario: ctx.session.id, p_funcionario: func });
     return { codigos };
-  });
+  }, { perm: "barris:recolher" });
 
   /* ======== Transferências ======== */
   handle("transfer:list", async ({ unitId }, ctx) => {
@@ -1677,14 +1787,17 @@ function registerHandlers() {
       await supabase.from("transferencias")
         .select(
           "*, barris(codigo, estilo, chope_nome), origem:unidades!origem_id(nome_curto), destino:unidades!destino_id(nome_curto)," +
-          " solicitante:usuarios!solicitante_id(nome), recebedor:usuarios!recebedor_id(nome)," +
+          ` solicitante:usuarios!solicitante_id(${CONTA}), recebedor:usuarios!recebedor_id(${CONTA}),` +
           " func_solicitante:funcionarios!solicitante_func_id(nome), func_recebedor:funcionarios!recebedor_func_id(nome)"
         )
         .or(`origem_id.eq.${unit},destino_id.eq.${unit}`)
         .order("id", { ascending: false })
         .limit(100)
     );
-    return rows.map(({ barris, origem, destino, solicitante, recebedor, func_solicitante, func_recebedor, ...t }) => ({
+    return rows.map(({ barris, origem, destino, solicitante, recebedor, func_solicitante, func_recebedor, ...t }) => {
+      const env = quemFez(func_solicitante, solicitante);
+      const rec = quemFez(func_recebedor, recebedor);
+      return {
       ...t,
       criado_em: fmtTs(t.criado_em),
       resolvido_em: fmtTs(t.resolvido_em),
@@ -1693,10 +1806,13 @@ function registerHandlers() {
       chope_nome: barris ? barris.chope_nome : null,
       origem: origem ? origem.nome_curto : null,
       destino: destino ? destino.nome_curto : null,
-      solicitante: quemFez(func_solicitante, solicitante),
-      recebedor: quemFez(func_recebedor, recebedor),
-    }));
-  });
+      solicitante: env.nome,
+      solicitante_conta: env.conta, // sem funcionário, pela conta do quiosque: "Não informado"
+      recebedor: rec.nome,
+      recebedor_conta: rec.conta,
+      };
+    });
+  }, { aba: "transferencias" });
 
   handle("transfer:create", async ({ barrilId, destinoId, funcionarioId }, ctx) => {
     const b = await loadBarril(ctx, barrilId);
@@ -1704,7 +1820,7 @@ function registerHandlers() {
     return rpc("fn_transferencia_criar", {
       p_barril: b.id, p_destino: Number(destinoId) || null, p_usuario: ctx.session.id, p_funcionario: func,
     });
-  });
+  }, { perm: "transferencias:enviar" });
 
   const loadTransfer = async (id) => {
     const r = await supabase.from("transferencias").select("*").eq("id", Number(id)).maybeSingle();
@@ -1718,17 +1834,17 @@ function registerHandlers() {
     await assertUnit(ctx, t.destino_id); // quem recebe é quem confirma
     const func = await funcionarioDaAcao(ctx, t.destino_id, funcionarioId);
     return rpc("fn_transferencia_confirmar", { p_id: t.id, p_usuario: ctx.session.id, p_funcionario: func });
-  });
+  }, { perm: "transferencias:enviar" });
 
   handle("transfer:cancel", async ({ id, funcionarioId }, ctx) => {
     const t = await loadTransfer(id);
     await assertUnit(ctx, t.origem_id); // quem enviou é quem cancela
     const func = await funcionarioDaAcao(ctx, t.origem_id, funcionarioId);
     return rpc("fn_transferencia_cancelar", { p_id: t.id, p_usuario: ctx.session.id, p_funcionario: func });
-  });
+  }, { perm: "transferencias:enviar" });
 
   /* ======== Pesagem: taras dos vasilhames, pesagem avulsa e inventário ========
-     Todos os cargos pesam e cadastram tara. Editar, desativar e apagar tara: catalogo:editar (administrador e gerente).
+     Pesar e cadastrar a tara de um vasilhame novo: pesagem:pesar. Editar, desativar e apagar tara: pesagem:taras.
      Tara usada em pesagem não é apagada, só desativada (a pesagem guarda uma cópia do peso). */
   const numeroBR = (v) => (v === null || v === undefined || String(v).trim() === "" ? null : Number(String(v).trim().replace(",", ".")));
   const cleanTaraPeso = (v) => {
@@ -1765,7 +1881,7 @@ function registerHandlers() {
         pesagens: pesagens && pesagens[0] ? pesagens[0].count : 0,
       };
     });
-  });
+  }, { aba: ["dashboard", "barris", "torneiras", "pesagem"] });
 
   handle("taras:create", async ({ tamanho, pesoKg, descricao }, ctx) => {
     const tam = Number(tamanho);
@@ -1775,7 +1891,7 @@ function registerHandlers() {
       .select("id, tamanho_l, peso_kg, descricao").single());
     await audit(ctx, "tara_cadastrada", taraTexto(row));
     return row;
-  });
+  }, { perm: "pesagem:pesar" });
 
   // Muda o peso e a descrição. As pesagens já feitas guardam o peso antigo (não mudam).
   handle("taras:update", async ({ id, pesoKg, descricao }, ctx) => {
@@ -1785,14 +1901,14 @@ function registerHandlers() {
     dbError((await supabase.from("taras").update(novo).eq("id", t.id)).error);
     await audit(ctx, "tara_editada", `${taraTexto(t)} → ${Number(novo.peso_kg).toLocaleString("pt-BR")} kg${novo.descricao ? ` (${novo.descricao})` : ""}`);
     return true;
-  }, { perm: "catalogo:editar" });
+  }, { perm: "pesagem:taras" });
 
   handle("taras:toggle", async ({ id }, ctx) => {
     const t = await loadTara(id);
     dbError((await supabase.from("taras").update({ ativo: !t.ativo }).eq("id", t.id)).error);
     await audit(ctx, t.ativo ? "tara_desativada" : "tara_reativada", taraTexto(t));
     return true;
-  }, { perm: "catalogo:editar" });
+  }, { perm: "pesagem:taras" });
 
   // Só a tara nunca usada (cadastrada errada). Usada em pesagem: desativar.
   handle("taras:delete", async ({ id }, ctx) => {
@@ -1802,7 +1918,7 @@ function registerHandlers() {
     dbError((await supabase.from("taras").delete().eq("id", t.id)).error);
     await audit(ctx, "tara_apagada", taraTexto(t));
     return true;
-  }, { perm: "catalogo:editar" });
+  }, { perm: "pesagem:taras" });
 
   /* Pesagem fora da retirada: avulsa ou de inventário (inventarioId). Barril engatado ou disponível. O status não muda;
      o disponível passa a ter o saldo pesado. */
@@ -1814,11 +1930,12 @@ function registerHandlers() {
       p_barril: b.id, p_usuario: ctx.session.id, p_funcionario: func, ...argsMedida(p),
       p_motivo: inventario ? "inventario" : "avulsa", p_inventario: inventario,
     });
-  });
+  }, { perm: "pesagem:pesar" });
 
   /* Inventário da unidade: o aberto (ou null), os barris da lista e o último concluído.
      Lista: engatados (com a torneira) e disponíveis. precisa = engatado ou disponível com saldo (tem de pesar);
      o disponível cheio entra como 100% ao concluir, sem pesar. pesagem = a última deste inventário. */
+  const quemDaPesagem = (pes) => { const q = quemFez(pes.funcionarios, pes.usuarios); return { quem: q.nome, quem_conta: q.conta }; };
   async function inventarioDaUnidade(unit) {
     const [aberto, ultimo, barris] = await Promise.all([
       supabase.from("inventarios").select("id, iniciado_em, usuarios(nome)").eq("unidade_id", unit).is("concluido_em", null).maybeSingle()
@@ -1830,7 +1947,7 @@ function registerHandlers() {
         .eq("unidade_id", unit).in("status", ["em_uso", "disponivel"]).order("codigo").limit(2000).then((r) => ok(r)),
     ]);
     const pesagens = aberto
-      ? ok(await supabase.from("pesagens").select("id, barril_id, litros, metodo, criado_em, usuarios(nome), funcionarios(nome)")
+      ? ok(await supabase.from("pesagens").select(`id, barril_id, litros, metodo, criado_em, usuarios(${CONTA}), funcionarios(nome)`)
         .eq("inventario_id", aberto.id).order("id"))
       : [];
     const ultimaDe = new Map(pesagens.map((x) => [x.barril_id, x])); // em ordem de id: fica a última
@@ -1845,7 +1962,7 @@ function registerHandlers() {
         precisa: b.status === "em_uso" || b.saldo_l !== null,
         pesagem: pes ? {
           litros: Number(pes.litros), estimado: pes.metodo === "estimativa",
-          criado_em: fmtTs(pes.criado_em), quem: quemFez(pes.funcionarios, pes.usuarios),
+          criado_em: fmtTs(pes.criado_em), ...quemDaPesagem(pes),
         } : null,
       };
     });
@@ -1860,13 +1977,13 @@ function registerHandlers() {
     };
   }
 
-  handle("inventarios:atual", async ({ unitId }, ctx) => inventarioDaUnidade(await resolveUnit(ctx, unitId)));
+  handle("inventarios:atual", async ({ unitId }, ctx) => inventarioDaUnidade(await resolveUnit(ctx, unitId)), { aba: "pesagem" });
 
   handle("inventarios:iniciar", async ({ unitId }, ctx) => {
     const unit = await resolveUnit(ctx, unitId);
     await rpc("fn_inventario_iniciar", { p_unidade: unit, p_usuario: ctx.session.id });
     return inventarioDaUnidade(unit);
-  });
+  }, { perm: "pesagem:pesar" });
 
   // Só conclui com todos os engatados e disponíveis com saldo pesados (o banco confere e lista os que faltam)
   handle("inventarios:concluir", async ({ id, funcionarioId }, ctx) => {
@@ -1876,11 +1993,11 @@ function registerHandlers() {
     await assertUnit(ctx, r.data.unidade_id);
     const func = await funcionarioDaAcao(ctx, r.data.unidade_id, funcionarioId);
     return rpc("fn_inventario_concluir", { p_inventario: r.data.id, p_usuario: ctx.session.id, p_funcionario: func });
-  });
+  }, { perm: "pesagem:pesar" });
 
   /* ======== Histórico e relatórios ======== */
   handle("history:list", async ({ unitId, q, operacao, funcionarioId }, ctx) =>
-    queryMovements({ unitId: await resolveUnit(ctx, unitId), q, operacao, funcionarioId, limit: 300 })
+    queryMovements({ unitId: await resolveUnit(ctx, unitId), q, operacao, funcionarioId, limit: 300 }), { aba: "historico" }
   );
 
   handle("history:export", async ({ unitId, q, operacao, funcionarioId }, ctx) => {
@@ -1909,7 +2026,7 @@ function registerHandlers() {
     await audit(ctx, "relatorio_exportado", `${rows.length} movimentações`);
     const dia = new Date().toISOString().slice(0, 10);
     return { filename: `relatorio-movimentacoes-${dia}.csv`, csv, total: rows.length };
-  }, { perm: "exportar" });
+  }, { aba: "historico", perm: "exportar" });
 
   /* Relatório de barris: uso por chope num período, mais a situação agora.
      Cada linha de barris é um ciclo (o código se repete depois do recolhimento), por isso o banco conta por barris.id.
@@ -1969,21 +2086,28 @@ function registerHandlers() {
   handle("reports:barrels", async (p, ctx) => {
     const { slug, ...rel } = await relatorioBarris(ctx, p || {});
     return rel;
-  });
+  }, { aba: "relatorio" });
 
-  // Barris do chope (nome da linha) que tiveram o primeiro engate no período. engatado_por/retirado_por: o funcionário (ou o usuário).
+  /* Barris do chope (nome da linha) que tiveram o primeiro engate no período. engatado_por/retirado_por: quem fez, como em
+     quemFez (o SQL devolve o funcionário, a conta e se a conta é de quiosque). Sem os campos novos (SQL antigo), o de antes. */
+  const quemDoDetalhe = (func, conta, quiosque, antigo) =>
+    (func === undefined ? { nome: antigo || null, conta: null } : quemFez(func ? { nome: func } : null, conta ? { nome: conta, cargos: { quiosque: !!quiosque } } : null));
   async function detalheBarris(unidade, periodo, chope) {
     const nome = String(chope ?? "").trim();
     if (!nome) throw new AppError("Escolha o chope.");
     const rows = await rpcRelatorio("fn_relatorio_barris_detalhe", {
       p_unidades: unidade.ids, p_de: periodo.inicio, p_ate: periodo.fim, p_chope: nome,
     });
-    return (rows || []).map((b) => ({
-      id: b.id, codigo: b.codigo, tamanho_l: b.tamanho_l, validade: b.validade,
-      engatado_em: fmtTs(b.engatado_em), retirado_em: fmtTs(b.retirado_em),
-      torneira: b.torneira, unidade: b.unidade,
-      engatado_por: b.engatado_por || null, retirado_por: b.retirado_por || null,
-    }));
+    return (rows || []).map((b) => {
+      const eng = quemDoDetalhe(b.engatado_func, b.engatado_conta, b.engatado_conta_quiosque, b.engatado_por);
+      const ret = b.retirado_em ? quemDoDetalhe(b.retirado_func, b.retirado_conta, b.retirado_conta_quiosque, b.retirado_por) : { nome: null, conta: null };
+      return {
+        id: b.id, codigo: b.codigo, tamanho_l: b.tamanho_l, validade: b.validade,
+        engatado_em: fmtTs(b.engatado_em), retirado_em: fmtTs(b.retirado_em),
+        torneira: b.torneira, unidade: b.unidade,
+        engatado_por: eng.nome, engatado_por_conta: eng.conta, retirado_por: ret.nome, retirado_por_conta: ret.conta,
+      };
+    });
   }
 
   handle("reports:barrelsDetail", async (p, ctx) => {
@@ -1991,7 +2115,7 @@ function registerHandlers() {
     const periodo = reportPeriod(de, ate);
     const unidade = await reportUnits(ctx, unidadeId);
     return detalheBarris(unidade, periodo, (p || {}).chope);
-  });
+  }, { aba: "relatorio" });
 
   handle("reports:barrelsExport", async (p, ctx) => {
     const rel = await relatorioBarris(ctx, p || {});
@@ -2025,7 +2149,8 @@ function registerHandlers() {
           "Funcionário (engate)", "Funcionário (retirada)"].map(esc).join(";"),
         ...barris.map((b) => [b.chope, "#" + b.codigo, num(b.tamanho_l), b.validade ? br(b.validade) : "",
           hora(b.engatado_em), hora(b.retirado_em), b.torneira ? `Torneira ${b.torneira}` : "", b.unidade || "",
-          b.engatado_por || "", b.retirado_por || ""].map(esc).join(";")));
+          quemFezTexto({ nome: b.engatado_por, conta: b.engatado_por_conta }),
+          quemFezTexto({ nome: b.retirado_por, conta: b.retirado_por_conta })].map(esc).join(";")));
     }
     await audit(ctx, "relatorio_barris_exportado", `${rel.unidade}, ${br(rel.de)} a ${br(rel.ate)}`);
     return {
@@ -2033,13 +2158,13 @@ function registerHandlers() {
       csv: "﻿" + [header.map(esc).join(";"), ...lines].join("\r\n"),
       total: rel.chopes.length,
     };
-  }, { perm: "exportar" });
+  }, { aba: "relatorio", perm: "exportar" });
 
   /* ======== Relatório de perdas (Mais > Relatório de perdas) ========
      Saiu dos barris × vendido no caixa entre dois inventários concluídos da unidade. A conta é do banco
      (fn_perdas_periodo; fn_perdas_periodos chama a mesma para cada par seguido de inventários).
-     Todos os cargos veem litros e %. Custo do litro, R$ e "sem preço" só para quem tem "catalogo:editar"
-     (administrador e gerente): para os outros, esses campos nem saem do servidor. Exportar CSV: só administrador. */
+     Quem vê a aba vê litros e %. Custo do litro, R$ e "sem preço" só para quem tem "dinheiro" (ver R$; de fábrica,
+     administrador e gerente): para os outros, esses campos nem saem do servidor. Exportar CSV: "exportar". */
   async function rpcPerdas(fn, args) {
     const { data, error } = await supabase.rpc(fn, args);
     if (error && error.code === "PGRST202")
@@ -2048,7 +2173,7 @@ function registerHandlers() {
     return data;
   }
   const idInventario = (v) => { const id = Number(v); return Number.isSafeInteger(id) && id > 0 ? id : null; };
-  const veDinheiro = (ctx) => pode(ctx.session, "catalogo:editar");
+  const veDinheiro = (ctx) => pode(ctx.session, "dinheiro");
   // Quantos períodos seguidos a tela precisa: o último e até 4 anteriores (os atalhos "Entre inventários")
   const PERDAS_ATALHOS = 5;
 
@@ -2057,7 +2182,7 @@ function registerHandlers() {
     const unit = await resolveUnit(ctx, (p || {}).unitId);
     const r = await rpcPerdas("fn_perdas_periodos", { p_unidade: unit, p_limite: PERDAS_ATALHOS });
     return perdas.montarPeriodos(r, { dinheiro: veDinheiro(ctx), fmtTs });
-  });
+  }, { aba: "perdas" });
 
   async function relatorioPerdas(ctx, p) {
     const unit = await resolveUnit(ctx, p.unitId);
@@ -2068,7 +2193,7 @@ function registerHandlers() {
     return perdas.montarRelatorio(r, { dinheiro: veDinheiro(ctx), fmtTs });
   }
 
-  handle("perdas:relatorio", (p, ctx) => relatorioPerdas(ctx, p || {}));
+  handle("perdas:relatorio", (p, ctx) => relatorioPerdas(ctx, p || {}), { aba: "perdas" });
 
   handle("perdas:csv", async (p, ctx) => {
     const rel = await relatorioPerdas(ctx, p || {});
@@ -2076,14 +2201,14 @@ function registerHandlers() {
     const quando = (ts) => (ts ? `${diaMes(ts.slice(0, 10))} ${ts.slice(11, 16)}` : "");
     await audit(ctx, "relatorio_perdas_exportado", `${rel.unidade ? rel.unidade.nome : ""}, de ${quando(rel.de)} até ${quando(rel.ate)}`);
     return { filename, csv, total: rel.chopes.length };
-  }, { perm: "exportar" });
+  }, { aba: "perdas", perm: "exportar" });
 
   /* ======== Painel do computador (1024 px ou mais) ========
      A perda vem das mesmas funções do relatório de perdas: os 8 últimos períodos seguidos (lista e gráfico de linhas)
      e o período escolhido por chope (inventarioId = o inventário do fim; sem ele, ou se ele não está mais entre os 8,
      o último). Junto: o estoque por chope (regra do estoque baixo do sino), os barris no estoque, os vazios, as
      movimentações e o aviso de funcionários, como no dashboard:get. As consultas saem juntas. Montagem em painel.js;
-     dinheiro só para quem tem "catalogo:editar". Sem o SQL do relatório de perdas, o resto do Painel continua. */
+     dinheiro só para quem tem "dinheiro" (ver R$). Sem o SQL do relatório de perdas, o resto do Painel continua. */
   handle("dashboard:computador", async (p, ctx) => {
     const { unitId, inventarioId } = p || {};
     const unit = await resolveUnit(ctx, unitId);
@@ -2110,7 +2235,7 @@ function registerHandlers() {
       semFuncionariosDe(ctx, unit),
     ]);
     return painel.montarPainelComputador({ ...perda, estoque, movimentacoes, semFuncionarios }, { dinheiro: veDinheiro(ctx), fmtTs });
-  });
+  }, { aba: "dashboard" });
 
   /* ======== Vendas (hoje só o relatório da Teknisa) ========
      Importa o relatório "Vendas Realizadas no Período" (XLSX) com o horário de cada venda (leitura em teknisa.js).
@@ -2364,7 +2489,7 @@ function registerHandlers() {
     const rows = ok(await supabase.from("importacoes_vendas").select(IMPORTACAO_SELECT)
       .in("unidade_id", ids).order("id", { ascending: false }).limit(200));
     return rows.map(importacaoLinha);
-  }, { perm: "vendas" });
+  }, { aba: "vendas" });
 
   // "Ver": litros e valor por chope e por dia, com o preço de venda por litro (valor ÷ litros)
   handle("vendas:resumo", async ({ id }, ctx) => {
@@ -2376,7 +2501,7 @@ function registerHandlers() {
       chopes: (r.chopes || []).map((c) => ({ chopeId: c.chope_id, nome: c.nome, ...linha(c) })),
       dias: (r.dias || []).map((d) => ({ dia: d.dia, ...linha(d) })),
     };
-  }, { perm: "vendas" });
+  }, { aba: "vendas" });
 
   // Cancelar: apaga os itens que esta importação gravou e marca como cancelada (as outras importações ficam)
   handle("vendas:cancelar", async ({ id }, ctx) => {
@@ -2403,7 +2528,7 @@ function registerHandlers() {
         volume: x.volume_l === null ? null : Number(x.volume_l), ignorar: !!x.ignorar, atualizadoEm: fmtTs(x.atualizado_em),
       })),
     };
-  }, { perm: "vendas" });
+  }, { aba: "vendas" });
 
   handle("vendas:produtoSalvar", async (p, ctx) => {
     const q = p || {};
@@ -2432,8 +2557,8 @@ function registerHandlers() {
   }, { perm: "auditoria" });
 
   /* ======== Funcionários do quiosque ========
-     Quem trabalha em cada unidade. No celular da loja (conta de operador compartilhada), a pessoa toca no próprio
-     nome antes de salvar cada ação (funcionarioDaAcao). Cadastro: permissão "funcionarios" (administrador e gerente);
+     Quem trabalha em cada unidade. No celular da loja (conta compartilhada, de cargo de quiosque), a pessoa toca no
+     próprio nome antes de salvar cada ação (funcionarioDaAcao). Cadastro: permissão "funcionarios";
      o gerente só vê e mexe nas unidades liberadas para ele. Funcionário não é apagado, só desativado. */
   const cleanFuncNome = (value) => {
     const nome = String(value || "").trim().replace(/\s+/g, " ");
@@ -2475,7 +2600,8 @@ function registerHandlers() {
     const unit = await resolveUnit(ctx, unitId);
     const ids = ok(await supabase.from("funcionario_unidades").select("funcionario_id").eq("unidade_id", unit)).map((x) => x.funcionario_id);
     if (!ids.length) return [];
-    if (!pode(ctx.session, "funcionarios")) {
+    // Quem não cadastra nem vê a aba Funcionários (a escolha de "Quem está fazendo?"): só id e nome dos ativos
+    if (!pode(ctx.session, "funcionarios") && !veAba(ctx.session, "aba:funcionarios")) {
       const ativos = ok(await supabase.from("funcionarios").select("id, nome").in("id", ids).eq("ativo", true));
       return ativos.sort((a, b) => a.nome.localeCompare(b.nome, "pt-BR", { sensitivity: "base" }));
     }
@@ -2535,11 +2661,163 @@ function registerHandlers() {
     return true;
   }, { perm: "funcionarios" });
 
-  /* ======== Usuários (somente administrador) ======== */
-  const CARGOS = Object.keys(CARGO_LABEL);
-  const cleanUnitIds = async (ids, cargo = "operador") => {
+  /* ======== Cargos (tela Usuários) ========
+     Os três de fábrica (Administrador, Gerente, Operador; base preenchida) e os criados na tela (base nula). Ver os
+     cargos: quem vê a aba Usuários. Criar, editar, apagar e voltar ao padrão: só o Administrador (PERM_CARGOS), para
+     ninguém aumentar o próprio acesso. O Administrador não é editado nem apagado (tem tudo pelo código); os de fábrica
+     não são apagados; cargo com usuários não é apagado (o banco também recusa: on delete restrict). */
+  const CARGO_COLS = "id, nome, base, acesso, quiosque";
+  const QUIOSQUE_PADRAO = { gerente: false, operador: true };
+  const NOME_DA_CHAVE = Object.fromEntries([
+    ...ACESSO_ABAS.flatMap((a) => [[a.id, a.nome], ...a.acoes.map((x) => [x.id, `${a.nome}: ${x.nome}`])]),
+    ...ACESSO_GERAIS.map((g) => [g.id, g.nome]),
+  ]);
+  const plural = (n, um, varios) => `${n} ${n === 1 ? um : varios}`;
+  const mesmasChaves = (a, b) => a.length === b.length && a.every((k) => b.includes(k));
+  const padraoDoCargo = (c) => (c.base && c.base !== "admin"
+    ? { acesso: ordenarAcesso(ACESSO_PADRAO[c.base]), quiosque: QUIOSQUE_PADRAO[c.base] } : null);
+  // O que a tela mostra de cada cargo: o acesso de verdade (sem ação de aba desmarcada), o resumo e as etiquetas
+  function cargoPublico(c, usuarios = 0) {
+    const admin = c.base === "admin";
+    const acesso = acessoEfetivo(c).filter((k) => k !== PERM_CARGOS);
+    const quiosque = !admin && !!c.quiosque;
+    const padrao = padraoDoCargo(c);
+    const abas = ACESSO_ABAS.filter((a) => acesso.includes(a.id)).map((a) => a.nome);
+    return {
+      id: c.id, nome: c.nome, base: c.base || null, admin, novo: !c.base, quiosque, acesso, usuarios, padrao,
+      alterado: !!padrao && (!mesmasChaves(acesso, padrao.acesso) || quiosque !== padrao.quiosque),
+      resumo: admin ? "Tudo, sempre."
+        : `${plural(abas.length, "aba", "abas")}: ${abas.join(", ")}. ${acesso.includes("dinheiro") ? "Vê R$." : "Não vê R$."}`
+          + (acesso.includes("exportar") ? " Exporta CSV." : ""),
+    };
+  }
+  const loadCargo = async (id) => {
+    const c = ok(await supabase.from("cargos").select(CARGO_COLS).eq("id", Number(id) || 0).maybeSingle());
+    if (!c) throw new AppError("Cargo não encontrado. Atualize a tela.");
+    return c;
+  };
+  const contasDoCargo = async (id) => {
+    const { count, error } = await supabase.from("usuarios").select("id", { count: "exact", head: true }).eq("cargo_id", id);
+    dbError(error);
+    return count || 0;
+  };
+  const cleanCargoNome = (v) => {
+    const nome = String(v || "").trim().replace(/\s+/g, " ");
+    if (!nome) throw new AppError("Dê um nome para o cargo.");
+    if (nome.length < 2 || nome.length > 40) throw new AppError("O nome do cargo deve ter de 2 a 40 caracteres.");
+    return nome;
+  };
+  const cargoNomeTomado = async (nome, exceptId = 0) => {
+    const rows = ok(await supabase.from("cargos").select("nome").ilike("nome", likeEscape(nome)).neq("id", exceptId).limit(10));
+    if (rows.some((r) => r.nome.toLowerCase() === nome.toLowerCase())) throw new AppError(`Já existe um cargo chamado ${nome}.`);
+  };
+  // As chaves marcadas: só as da lista (ACESSO_ABAS e ACESSO_GERAIS); ação de aba desmarcada sai; pelo menos uma aba
+  const cleanAcesso = (lista) => {
+    if (!Array.isArray(lista)) throw new AppError("Marque pelo menos uma aba. Sem nenhuma, a pessoa entra e não vê nada.");
+    const chaves = [...new Set(lista.map(String))];
+    const invalida = chaves.find((k) => !ACESSO_TODAS.includes(k));
+    if (invalida) throw new AppError(`Acesso desconhecido: ${invalida}. Atualize a tela.`);
+    const acesso = acessoEfetivo({ base: null, acesso: chaves });
+    if (!acesso.some((k) => k.startsWith("aba:"))) throw new AppError("Marque pelo menos uma aba. Sem nenhuma, a pessoa entra e não vê nada.");
+    return acesso;
+  };
+  // Para a auditoria: o que entrou e o que saiu
+  const diferencaDeAcesso = (antes, depois) => {
+    const entrou = depois.filter((k) => !antes.includes(k)).map((k) => NOME_DA_CHAVE[k]);
+    const saiu = antes.filter((k) => !depois.includes(k)).map((k) => NOME_DA_CHAVE[k]);
+    return [entrou.length ? `entrou ${entrou.join(", ")}` : "", saiu.length ? `saiu ${saiu.join(", ")}` : ""].filter(Boolean);
+  };
+  const quiosqueTexto = (antes, depois) => (antes === depois ? [] : [depois ? "conta do quiosque ligada" : "conta do quiosque desligada"]);
+
+  // Cargos com quantas contas usam cada um, a lista de abas e ações (a janela do cargo desenha as caixas com ela)
+  handle("cargos:list", async () => {
+    const [cargos, usuarios] = await Promise.all([
+      supabase.from("cargos").select(CARGO_COLS).order("id").then((r) => ok(r)),
+      supabase.from("usuarios").select("cargo_id").then((r) => ok(r)),
+    ]);
+    const contas = new Map();
+    for (const u of usuarios) contas.set(u.cargo_id, (contas.get(u.cargo_id) || 0) + 1);
+    // Administrador, Gerente e Operador primeiro; depois os novos, na ordem de criação
+    const ordem = (c) => ({ admin: 0, gerente: 1, operador: 2 }[c.base] ?? 3);
+    cargos.sort((a, b) => ordem(a) - ordem(b) || a.id - b.id);
+    return { cargos: cargos.map((c) => cargoPublico(c, contas.get(c.id) || 0)), abas: ACESSO_ABAS, gerais: ACESSO_GERAIS };
+  }, { aba: "usuarios" });
+
+  handle("cargos:create", async ({ nome, acesso, quiosque }, ctx) => {
+    const n = cleanCargoNome(nome);
+    const lista = cleanAcesso(acesso);
+    await cargoNomeTomado(n);
+    const c = ok(await supabase.from("cargos")
+      .insert({ nome: n, base: null, acesso: lista, quiosque: !!quiosque, atualizado_por: ctx.session.id })
+      .select(CARGO_COLS).single(), `Já existe um cargo chamado ${n}.`);
+    const pub = cargoPublico(c, 0);
+    await audit(ctx, "cargo_criado", `${n}: ${pub.resumo}${pub.quiosque ? " Conta do quiosque." : ""}`);
+    return pub;
+  }, { perm: PERM_CARGOS });
+
+  /* Salva o acesso (e o nome, nos cargos novos). Vale para as contas do cargo na próxima chamada delas. */
+  handle("cargos:update", async ({ id, nome, acesso, quiosque }, ctx) => {
+    const c = await loadCargo(id);
+    if (c.base === "admin") throw new AppError("O Administrador tem acesso a tudo e não pode ser mudado.");
+    const n = c.base || nome === undefined ? c.nome : cleanCargoNome(nome); // de fábrica não muda de nome
+    const lista = cleanAcesso(acesso);
+    if (n !== c.nome) await cargoNomeTomado(n, c.id);
+    const antes = cargoPublico(c);
+    const salvo = ok(await supabase.from("cargos")
+      .update({ nome: n, acesso: lista, quiosque: !!quiosque, atualizado_em: new Date().toISOString(), atualizado_por: ctx.session.id })
+      .eq("id", c.id).select(CARGO_COLS).single(), `Já existe um cargo chamado ${n}.`);
+    recarregarSessoesDoCargo(c.id); // quem está logado com este cargo já usa o acesso novo
+    const contas = await contasDoCargo(c.id);
+    const depois = cargoPublico(salvo, contas);
+    const mudancas = [
+      ...(n !== c.nome ? [`nome ${c.nome} → ${n}`] : []),
+      ...diferencaDeAcesso(antes.acesso, depois.acesso),
+      ...quiosqueTexto(antes.quiosque, depois.quiosque),
+    ];
+    if (mudancas.length) await audit(ctx, "cargo_alterado", `Cargo ${n}: ${mudancas.join("; ")}`);
+    return depois;
+  }, { perm: PERM_CARGOS });
+
+  // Gerente e Operador voltam ao acesso de hoje (o da instalação)
+  handle("cargos:restaurar", async ({ id }, ctx) => {
+    const c = await loadCargo(id);
+    const padrao = padraoDoCargo(c);
+    if (!padrao) throw new AppError(c.base === "admin"
+      ? "O Administrador tem acesso a tudo e não pode ser mudado." : "Só Gerente e Operador têm um padrão para voltar.");
+    const antes = cargoPublico(c);
+    const salvo = ok(await supabase.from("cargos")
+      .update({ acesso: padrao.acesso, quiosque: padrao.quiosque, atualizado_em: new Date().toISOString(), atualizado_por: ctx.session.id })
+      .eq("id", c.id).select(CARGO_COLS).single());
+    recarregarSessoesDoCargo(c.id);
+    const depois = cargoPublico(salvo, await contasDoCargo(c.id));
+    const mudancas = [...diferencaDeAcesso(antes.acesso, depois.acesso), ...quiosqueTexto(antes.quiosque, depois.quiosque)];
+    await audit(ctx, "cargo_alterado", `Cargo ${c.nome}: voltou ao padrão${mudancas.length ? `; ${mudancas.join("; ")}` : ""}`);
+    return depois;
+  }, { perm: PERM_CARGOS });
+
+  handle("cargos:delete", async ({ id }, ctx) => {
+    const c = await loadCargo(id);
+    if (c.base) throw new AppError(`O cargo ${c.nome} é de fábrica e não é apagado.`);
+    const contas = await contasDoCargo(c.id);
+    const emUso = `Não dá para apagar: ${plural(contas, "conta usa", "contas usam")} este cargo. Troque o cargo delas antes.`;
+    if (contas) throw new AppError(emUso);
+    const { error } = await supabase.from("cargos").delete().eq("id", c.id);
+    if (error && error.code === "23503") throw new AppError("Não dá para apagar: uma conta passou a usar este cargo. Atualize a tela.");
+    dbError(error);
+    await audit(ctx, "cargo_apagado", c.nome);
+    return { nome: c.nome };
+  }, { perm: PERM_CARGOS });
+
+  /* ======== Usuários ========
+     Ver: quem vê a aba Usuários. Criar, editar e apagar: "usuarios". Só o Administrador passa alguém para Administrador
+     e mexe na conta de outro Administrador (senão quem tem "usuarios" daria a si mesmo, por outra conta, o acesso todo). */
+  const CARGOS_FABRICA = ["admin", "gerente", "operador"];
+  const cleanUnitIds = async (ids, cargo) => {
     const list = [...new Set((Array.isArray(ids) ? ids : [ids]).map(Number).filter(Boolean))];
-    if (!list.length) throw new AppError(`Escolha ao menos uma unidade para o ${cargo === "gerente" ? "gerente" : "operador"}.`);
+    if (!list.length) {
+      const para = cargo && cargo.base === "gerente" ? "o gerente" : !cargo || cargo.base === "operador" ? "o operador" : `o cargo ${cargo.nome}`;
+      throw new AppError(`Escolha ao menos uma unidade para ${para}.`);
+    }
     const valid = ok(await supabase.from("unidades").select("id").eq("ativo", true)).map((r) => r.id);
     if (list.some((id) => !valid.includes(id))) throw new AppError("Unidade inválida ou desativada.");
     return list;
@@ -2549,7 +2827,22 @@ function registerHandlers() {
     if (!u) throw new AppError("Usuário não encontrado.");
     return u;
   };
-  // Existe outro administrador ativo além deste? (o sistema nunca fica sem nenhum)
+  // O cargo escolhido na tela (cargoId) ou, como antes, o de fábrica pelo nome (cargo: admin, gerente ou operador)
+  const cargoEscolhido = async ({ cargoId, cargo }) => {
+    let q = supabase.from("cargos").select(CARGO_COLS);
+    if (Number(cargoId)) q = q.eq("id", Number(cargoId));
+    else if (CARGOS_FABRICA.includes(cargo)) q = q.eq("base", cargo);
+    else throw new AppError("Cargo inválido.");
+    const c = ok(await q.maybeSingle());
+    if (!c) throw new AppError("Cargo inválido.");
+    return c;
+  };
+  const SO_ADMIN_NO_ADMIN = "Só o Administrador mexe na conta de outro Administrador.";
+  const exigirAdminParaAdmin = (ctx, u) => {
+    if (cargoDoUsuario(u).base === "admin" && !ctx.session.admin) throw new AppError(SO_ADMIN_NO_ADMIN);
+  };
+  // Existe outro administrador ativo além deste? (o sistema nunca fica sem nenhum). usuarios.cargo = 'admin' só no
+  // cargo Administrador (o gatilho do banco mantém usuarios.cargo combinando com o cargo).
   const outroAdminAtivo = async (exceptId) =>
     ok(await supabase.from("usuarios").select("id").eq("cargo", "admin").eq("ativo", true).neq("id", exceptId).limit(1)).length > 0;
   const ultimoAdmin = async (u) => u.cargo === "admin" && u.ativo && !(await outroAdminAtivo(u.id));
@@ -2570,11 +2863,13 @@ function registerHandlers() {
       .sort((a, b) => a.unidades.id - b.unidades.id);
     const users = ok(
       await supabase.from("usuarios")
-        .select("id, nome, email, usuario, cargo, ativo, trocar_senha, bloqueado_ate, ultimo_login")
+        .select("id, nome, email, usuario, cargo, cargo_id, ativo, trocar_senha, bloqueado_ate, ultimo_login, cargos!cargo_id(nome, base)")
         .order("nome")
     );
-    return users.map((u) => ({
+    return users.map(({ cargos, ...u }) => ({
       ...u,
+      cargoNome: cargos ? cargos.nome : CARGO_LABEL[u.cargo],
+      admin: cargos ? cargos.base === "admin" : u.cargo === "admin",
       ativo: b2i(u.ativo),
       trocar_senha: b2i(u.trocar_senha),
       ultimo_login: fmtTs(u.ultimo_login),
@@ -2582,21 +2877,22 @@ function registerHandlers() {
       unidadeIds: access.filter((a) => a.usuario_id === u.id).map((a) => a.unidades.id),
       unidades: access.filter((a) => a.usuario_id === u.id).map((a) => a.unidades.nome_curto),
     }));
-  }, { perm: "usuarios" });
+  }, { aba: "usuarios" });
 
-  /* Cria o usuário com uma senha temporária aleatória, exibida uma única vez ao administrador */
-  handle("users:create", async ({ nome, email, cargo, unidadeIds }, ctx) => {
+  /* Cria o usuário com uma senha temporária aleatória, exibida uma única vez a quem criou */
+  handle("users:create", async ({ nome, email, cargoId, cargo, unidadeIds }, ctx) => {
     const name = String(nome || "").trim();
     if (!name) throw new AppError("Informe o nome.");
     const em = normalizeEmail(email);
-    if (!CARGOS.includes(cargo)) throw new AppError("Cargo inválido.");
-    const units = cargo === "admin" ? [] : await cleanUnitIds(unidadeIds, cargo);
+    const c = await cargoEscolhido({ cargoId, cargo });
+    if (c.base === "admin" && !ctx.session.admin) throw new AppError("Só o Administrador passa alguém para Administrador.");
+    const units = c.base === "admin" ? [] : await cleanUnitIds(unidadeIds, c);
     if (await emailTaken(em)) throw new AppError(`O e-mail ${em} já está cadastrado.`);
 
     const senha = generateTempPassword();
     const novo = ok(
       await supabase.from("usuarios")
-        .insert({ nome: name, usuario: em, email: em, senha_hash: await hashPassword(senha), cargo, trocar_senha: true })
+        .insert({ nome: name, usuario: em, email: em, senha_hash: await hashPassword(senha), cargo: c.base || "operador", cargo_id: c.id, trocar_senha: true })
         .select("id").single(),
       `O e-mail ${em} já está cadastrado.`
     );
@@ -2607,15 +2903,18 @@ function registerHandlers() {
         dbError(r.error);
       }
     }
-    await audit(ctx, "usuario_criado", `${em} (${cargo})`);
+    await audit(ctx, "usuario_criado", `${em} (${c.nome})`);
     return { email: em, senha };
   }, { perm: "usuarios" });
 
-  /* Altera a quais quiosques o gerente ou operador tem acesso */
+  /* Altera a quais quiosques a pessoa tem acesso (o Administrador vê todos) */
   handle("users:setUnits", async ({ id, unidadeIds }, ctx) => {
+    // Como o cargo: quem cuida dos usuários (e não é Administrador) não aumenta o próprio acesso
+    if (Number(id) === ctx.session.id && !ctx.session.admin) throw new AppError("Você não troca as suas próprias unidades.");
     const u = await loadUser(id);
-    if (u.cargo === "admin") throw new AppError("Administradores têm acesso a todas as unidades.");
-    const units = await cleanUnitIds(unidadeIds, u.cargo);
+    const c = cargoDoUsuario(u);
+    if (c.base === "admin") throw new AppError("Administradores têm acesso a todas as unidades.");
+    const units = await cleanUnitIds(unidadeIds, c);
     await gravarUnidades(u.id, units);
     recarregarSessoes(u.id);
     await audit(ctx, "acesso_alterado", `${u.email || u.usuario}: unidades ${units.join(", ")}`);
@@ -2624,6 +2923,7 @@ function registerHandlers() {
 
   handle("users:resetPassword", async ({ id }, ctx) => {
     const u = await loadUser(id);
+    exigirAdminParaAdmin(ctx, u);
     const senha = generateTempPassword();
     dbError(
       (await supabase.from("usuarios")
@@ -2636,6 +2936,7 @@ function registerHandlers() {
 
   handle("users:unlock", async ({ id }, ctx) => {
     const u = await loadUser(id);
+    exigirAdminParaAdmin(ctx, u);
     dbError((await supabase.from("usuarios").update({ falhas: 0, bloqueado_ate: null }).eq("id", u.id)).error);
     await audit(ctx, "usuario_desbloqueado", u.email || u.usuario);
     return true;
@@ -2644,6 +2945,7 @@ function registerHandlers() {
   handle("users:toggle", async ({ id }, ctx) => {
     if (Number(id) === ctx.session.id) throw new AppError("Você não pode desativar o seu próprio usuário.");
     const u = await loadUser(id);
+    exigirAdminParaAdmin(ctx, u);
     if (await ultimoAdmin(u)) throw new AppError("Não é possível desativar o último administrador ativo.");
     dbError((await supabase.from("usuarios").update({ ativo: !u.ativo }).eq("id", u.id)).error);
     if (u.ativo) await encerrarSessoes(u.id); // desativado: a próxima ação dele leva ao login
@@ -2651,20 +2953,24 @@ function registerHandlers() {
     return true;
   }, { perm: "usuarios" });
 
-  /* Troca o cargo. Gerente e operador precisam de ao menos uma unidade; administrador vê todas (a lista sai). */
-  handle("users:setRole", async ({ id, cargo, unidadeIds }, ctx) => {
+  /* Troca o cargo (cargoId; ou cargo = admin, gerente ou operador, como antes). Os outros cargos precisam de ao menos
+     uma unidade; o Administrador vê todas (a lista sai). */
+  handle("users:setRole", async ({ id, cargoId, cargo, unidadeIds }, ctx) => {
     if (Number(id) === ctx.session.id) throw new AppError("Você não pode alterar o seu próprio cargo.");
-    if (!CARGOS.includes(cargo)) throw new AppError("Cargo inválido.");
+    const c = await cargoEscolhido({ cargoId, cargo });
     const u = await loadUser(id);
-    if (u.cargo === cargo) throw new AppError(`${u.nome} já é ${CARGO_LABEL[cargo]}. Escolha outro cargo.`);
+    const atual = cargoDoUsuario(u);
+    exigirAdminParaAdmin(ctx, u);
+    if (c.base === "admin" && !ctx.session.admin) throw new AppError("Só o Administrador passa alguém para Administrador.");
+    if (atual.id === c.id) throw new AppError(`${u.nome} já é ${c.nome}. Escolha outro cargo.`);
     if (await ultimoAdmin(u)) throw new AppError("Não é possível tirar o cargo do último administrador ativo.");
-    const units = cargo === "admin" ? [] : await cleanUnitIds(unidadeIds, cargo);
+    const units = c.base === "admin" ? [] : await cleanUnitIds(unidadeIds, c);
     if (units.length) await gravarUnidades(u.id, units);
-    dbError((await supabase.from("usuarios").update({ cargo }).eq("id", u.id)).error);
+    dbError((await supabase.from("usuarios").update({ cargo_id: c.id }).eq("id", u.id)).error); // o gatilho acerta usuarios.cargo
     if (!units.length) dbError((await supabase.from("usuario_unidades").delete().eq("usuario_id", u.id)).error);
     recarregarSessoes(u.id); // a próxima chamada da pessoa já usa o cargo novo
     const extra = units.length ? `, unidades ${units.join(", ")}` : "";
-    await audit(ctx, "cargo_alterado", `${u.email || u.usuario}: ${CARGO_LABEL[u.cargo]} → ${CARGO_LABEL[cargo]}${extra}`);
+    await audit(ctx, "cargo_alterado", `${u.email || u.usuario}: ${atual.nome} → ${c.nome}${extra}`);
     return true;
   }, { perm: "usuarios" });
 
@@ -2677,6 +2983,7 @@ function registerHandlers() {
   handle("users:deletePreview", async ({ id }, ctx) => {
     if (Number(id) === ctx.session.id) throw new AppError("Você não pode apagar o seu próprio usuário.");
     const u = await loadUser(id);
+    exigirAdminParaAdmin(ctx, u);
     if (await ultimoAdmin(u)) throw new AppError("Não é possível apagar o último administrador ativo.");
     const engates = await contar("engates", (q) => q.or(`engatado_por.eq.${u.id},retirado_por.eq.${u.id}`));
     const movimentacoes = await contar("movimentacoes", (q) => q.eq("usuario_id", u.id));
@@ -2695,6 +3002,7 @@ function registerHandlers() {
   /* Apaga de vez (fn_usuario_apagar: tudo ou nada). Com histórico, só passando o histórico para outro usuário (destinoId). */
   handle("users:delete", async ({ id, destinoId }, ctx) => {
     const u = await loadUser(id);
+    exigirAdminParaAdmin(ctx, u);
     const destino = Number(destinoId) || null;
     const r = await rpc("fn_usuario_apagar", { p_usuario: u.id, p_destino: destino, p_admin: ctx.session.id });
     recarregarSessoes(u.id); // as sessões saíram do banco junto com o usuário; aqui sai o cache

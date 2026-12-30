@@ -2,7 +2,7 @@
    BarrilFacil — relatório de perdas (Mais > Relatório de perdas): monta as respostas das rotas perdas:* e o CSV
    A conta é toda do banco (fn_perdas_periodo; fn_perdas_periodos chama a mesma para cada par de inventários).
    Aqui os números viram Number, as datas vão para o fuso da operação e, para quem não pode ver dinheiro
-   (sem "catalogo:editar"), os campos de dinheiro não saem do servidor: custo do litro, R$ e "sem preço".
+   (sem "dinheiro", ver R$), os campos de dinheiro não saem do servidor: custo do litro, R$ e "sem preço".
    ========================================================== */
 const num = (v) => (v === null || v === undefined || v === "" ? null : Number(v));
 
@@ -58,7 +58,7 @@ function totais(t, dinheiro) {
 
 const inventario = (i, fmtTs) => (i ? { id: i.id, iniciado_em: fmtTs(i.iniciado_em), concluido_em: fmtTs(i.concluido_em) } : null);
 
-/* r: o que fn_perdas_periodo devolve. dinheiro: a pessoa tem "catalogo:editar". fmtTs: data -> "AAAA-MM-DD HH:MM:SS" no fuso. */
+/* r: o que fn_perdas_periodo devolve. dinheiro: a pessoa tem "dinheiro" (ver R$). fmtTs: data -> "AAAA-MM-DD HH:MM:SS" no fuso. */
 function montarRelatorio(r, { dinheiro, fmtTs }) {
   const dias = Array.isArray(r.dias_sem_vendas) ? r.dias_sem_vendas : [];
   return {

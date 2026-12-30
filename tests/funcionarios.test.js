@@ -230,7 +230,8 @@ describe("funcionários do quiosque e quem fez cada ação", { skip: SEM_BANCO }
     await quiosque.ok("barris:empty", { id: v1.id });
     const h = await historico(u.vazia, "V1");
     assert.equal(h.length, 3);
-    assert.ok(h.every((m) => m.responsavel === "Quiosque Centro" && m.funcionario === null));
+    // sem funcionário, pela conta do quiosque: a tela mostra "Não informado", com "pela conta Quiosque Centro" embaixo
+    assert.ok(h.every((m) => m.responsavel === null && m.responsavel_conta === "Quiosque Centro" && m.funcionario === null));
   });
 
   test("o Painel avisa admin e gerente quando a unidade não tem funcionários; o operador não vê o aviso", async () => {

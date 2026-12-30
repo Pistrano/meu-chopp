@@ -1,4 +1,5 @@
-/* BarrilFacil — Mais > Vendas (administrador e gerente; o gerente só nas unidades dele)
+/* BarrilFacil — Mais > Vendas (quem vê a aba; importar, cancelar e editar produtos: quem tem "vendas"; cada um só nas
+   unidades dele)
    1. Arquivo: o XLSX "Vendas Realizadas no Período" vai para o servidor, que lê e devolve a prévia (nada é gravado).
    2. Prévia: chope e volume de cada produto (os conhecidos com o que está gravado, os novos com a sugestão), os
       ignorados recolhidos, os litros por chope e por dia e os totais para comparar com o sistema de caixa.
@@ -9,6 +10,8 @@
   if (!ctx) return;
 
   const $ = (id) => document.getElementById(id);
+  const importa = MC.pode("vendas"); // sem a ação, a tela só mostra as importações e os produtos
+  if (!importa) $("arquivo").closest(".panel").hidden = true;
   const MAX_ARQUIVO = 10 * 1024 * 1024;
   const reais = (n) => `R$ ${Number(n).toLocaleString("pt-BR", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
   const litros = (n) => `${Number(n).toLocaleString("pt-BR", { maximumFractionDigits: 2 })} L`;
@@ -315,7 +318,7 @@
             : '<span class="op-badge op-badge--disponivel">Importada</span>'}</td>
           <td><div class="row-actions">
             <button class="btn-ghost" data-imp="ver" data-id="${x.id}">Ver</button>
-            ${x.cancelada ? "" : `<button class="btn-ghost btn-ghost--danger" data-imp="cancelar" data-id="${x.id}">Cancelar</button>`}
+            ${x.cancelada || !importa ? "" : `<button class="btn-ghost btn-ghost--danger" data-imp="cancelar" data-id="${x.id}">Cancelar</button>`}
           </div></td></tr>`).join("")
       : '<tr><td colspan="8" class="table-empty">Nenhuma importação ainda.</td></tr>';
   }
@@ -396,7 +399,7 @@
           <td>${p.chope ? MC.esc(p.chope) : '<span class="t-muted">—</span>'}</td>
           <td>${p.volume === null ? '<span class="t-muted">—</span>' : MC.esc(litros(p.volume))}</td>
           <td>${situacao(p)}</td>
-          <td><div class="row-actions"><button class="btn-ghost" data-prod="${p.id}">Editar</button></div></td></tr>`).join("")
+          <td><div class="row-actions">${importa ? `<button class="btn-ghost" data-prod="${p.id}">Editar</button>` : ""}</div></td></tr>`).join("")
       : `<tr><td colspan="6" class="table-empty">${produtos.length ? "Nenhum produto com esse nome." : "Nenhum produto ainda: eles entram na primeira importação."}</td></tr>`;
   }
   $("buscaProduto").addEventListener("input", renderListaProdutos);

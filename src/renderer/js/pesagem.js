@@ -14,7 +14,13 @@
   const invLista = document.getElementById("invLista");
   const avulsaSel = document.getElementById("avulsaBarril");
   const tbodyTaras = document.getElementById("tbodyTaras");
-  const podeEditarTara = MC.pode("catalogo:editar");
+  // O que o cargo pode nesta aba (o servidor confere de novo). Sem "pesar", a tela só mostra.
+  const pesa = MC.pode("pesagem:pesar");          // inventário, pesagem avulsa e a tara de um vasilhame novo
+  const podeEditarTara = MC.pode("pesagem:taras"); // editar, desativar e apagar taras
+  if (!pesa) {
+    document.getElementById("avulsaLeitor").closest(".panel").hidden = true;
+    document.getElementById("btnNovaTara").hidden = true;
+  }
   let estado = { inventario: null, ultimo: null, barris: [] };
   let taras = [];
   const unidade = () => ctx.units.find((u) => u.id === ctx.unitId);
@@ -33,7 +39,7 @@
     const p = b.pesagem;
     if (p) {
       return `<span class="t-strong">${p.estimado ? "≈ " : ""}${MC.fmtLitros(p.litros)}</span> <span class="t-muted">(${p.estimado ? "estimado" : "pesado"})</span>
-        <br><span class="t-muted">${MC.esc(p.quem || "")} · ${MC.fmtDate(p.criado_em)}</span>`;
+        <br><span class="t-muted">${[MC.esc(MC.quemFezTexto(p.quem, p.quem_conta)), MC.fmtDate(p.criado_em)].filter(Boolean).join(" · ")}</span>`;
     }
     return b.precisa ? '<span class="inv-falta">Falta pesar</span>' : '<span class="t-muted">Cheio: entra como 100% sem pesar</span>';
   }
@@ -45,7 +51,7 @@
       soltarLeitorInv();
       invTopo.innerHTML = `<p class="panel-note">Pese todos os barris engatados e os disponíveis que voltaram de uma torneira com chope.
         Os disponíveis cheios entram como 100%, sem pesar. ${MC.esc(ultimoTxt)}</p>
-        <button type="button" class="btn btn-mc btn-mc-sm" data-act="iniciar">Começar inventário</button>`;
+        ${pesa ? '<button type="button" class="btn btn-mc btn-mc-sm" data-act="iniciar">Começar inventário</button>' : ""}`;
       invLista.innerHTML = "";
       return;
     }
@@ -60,7 +66,7 @@
       </div>
       <div class="inv-barra" role="progressbar" aria-label="Barris pesados" aria-valuemin="0" aria-valuemax="${precisam.length}" aria-valuenow="${feitos}">
         <i style="width:${precisam.length ? Math.round((feitos / precisam.length) * 100) : 100}%"></i></div>`;
-    garantirLeitorInv();
+    if (pesa) garantirLeitorInv();
     invLista.innerHTML = `
       ${barris.length ? `<div class="table-card"><table>
         <thead><tr><th>Barril</th><th>Tamanho</th><th>Situação</th><th>Pesagem</th><th></th></tr></thead>
@@ -69,11 +75,11 @@
           <td>${MC.fmtLitros(b.tamanho_l)}</td>
           <td>${MC.esc(situacao(b))}</td>
           <td>${pesagemCell(b)}</td>
-          <td><div class="row-actions"><button type="button" class="${b.precisa && !b.pesagem ? "btn btn-mc btn-mc-sm" : "btn-ghost"}" data-act="pesar" data-id="${b.id}">${b.pesagem ? "Pesar de novo" : "Pesar"}</button></div></td>
+          <td><div class="row-actions">${pesa ? `<button type="button" class="${b.precisa && !b.pesagem ? "btn btn-mc btn-mc-sm" : "btn-ghost"}" data-act="pesar" data-id="${b.id}">${b.pesagem ? "Pesar de novo" : "Pesar"}</button>` : ""}</div></td>
         </tr>`).join("")}</tbody></table></div>`
         : '<p class="panel-note">Nenhum barril engatado ou disponível nesta unidade.</p>'}
       <div class="inv-acoes">
-        <button type="button" class="btn btn-mc btn-mc-sm" data-act="concluir"${faltam.length ? " disabled" : ""}>Concluir inventário</button>
+        ${pesa ? `<button type="button" class="btn btn-mc btn-mc-sm" data-act="concluir"${faltam.length ? " disabled" : ""}>Concluir inventário</button>` : ""}
         ${faltam.length
           ? `<span class="inv-falta">Falta pesar ${plural(faltam.length, "barril", "barris")}.</span>`
           : `<span class="inv-ok">Tudo pesado.${cheios ? ` ${plural(cheios, "barril cheio entra", "barris cheios entram")} como 100%.` : ""}</span>`}
@@ -116,7 +122,7 @@
         <button type="button" class="btn btn-mc btn-mc-sm" data-leitor="proximo" data-origem="${origem}">Ler o próximo</button></div>`;
     if (b.pesagem) {
       const p = b.pesagem;
-      const quando = [p.quem, MC.fmtDate(p.criado_em)].filter(Boolean).join(", ");
+      const quando = [MC.quemFezTexto(p.quem, p.quem_conta), MC.fmtDate(p.criado_em)].filter(Boolean).join(", ");
       leitor.mostrar(`<div class="leitor-msg leitor-msg--aviso" role="status"><b>O #${cod} já foi pesado neste inventário</b>:
         ${p.estimado ? "≈ " : ""}${MC.fmtLitros(p.litros)}${quando ? ` (${MC.esc(quando)})` : ""}.${botoes("Pesar de novo")}</div>`);
       return;

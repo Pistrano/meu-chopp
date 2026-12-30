@@ -1,13 +1,15 @@
 /* BarrilFacil — chopes (só o nome), o custo por litro de cada um, o preço de venda por litro e os tamanhos de barril
-   Todos veem a lista e cadastram chope novo, só com o nome. Quem tem a permissão catalogo:editar (administrador e
-   gerente) também cadastra e muda os preços, edita, desativa, apaga e cuida dos tamanhos de barril (os botões nem
-   aparecem para os outros, e o servidor também bloqueia). O operador não vê custo nenhum. */
+   Quem vê a aba vê a lista e cadastra chope novo, só com o nome. Quem tem catalogo:editar também edita, desativa,
+   apaga e cuida dos tamanhos de barril; com "dinheiro" (ver R$) junto, cadastra e muda os preços e vê o custo e a
+   venda por litro (os botões nem aparecem para os outros, e o servidor também bloqueia). */
 (async () => {
   const ctx = await MCLayout.init("catalogo");
   if (!ctx) return;
 
   const $ = (id) => document.getElementById(id);
   const editar = MC.pode("catalogo:editar");
+  const dinheiro = editar && MC.pode("dinheiro"); // preços, custo e venda por litro
+  if (!dinheiro) document.querySelectorAll(".so-dinheiro").forEach((el) => el.remove());
   if (!editar) {
     document.querySelectorAll(".admin-only").forEach((el) => el.remove()); // só ativos e sem custos: as colunas não dizem nada
     $("subtitle").textContent = "Catálogo usado no cadastro de barris. Para editar, desativar ou cadastrar o preço de um chope, fale com um administrador ou gerente.";
@@ -20,7 +22,7 @@
   const badge = (ativo) =>
     `<span class="op-badge op-badge--${ativo ? "disponivel" : "inativo"}">${ativo ? "Ativo" : "Desativado"}</span>`;
   const actions = (c) => `<div class="row-actions">
-      <button class="btn-ghost" data-act="precos" data-id="${c.id}">Preços</button>
+      ${dinheiro ? `<button class="btn-ghost" data-act="precos" data-id="${c.id}">Preços</button>` : ""}
       <button class="btn-ghost" data-act="edit" data-id="${c.id}">Editar</button>
       <button class="btn-ghost ${c.ativo ? "btn-ghost--danger" : ""}" data-act="toggle" data-id="${c.id}">${c.ativo ? "Desativar" : "Reativar"}</button>
       <button class="btn-ghost btn-ghost--apagar" data-act="delete" data-id="${c.id}">Apagar</button>
@@ -54,8 +56,8 @@
     $("tbodyChopes").innerHTML = chopes.length
       ? chopes.map((c) => `<tr>
           <td class="t-strong">${MC.esc(c.nome)}</td>
-          ${editar ? `<td>${MCPrecos.custoTexto(c.custo)}</td><td>${vendaTexto(c.venda)}</td><td>${badge(c.ativo)}</td><td>${actions(c)}</td>` : ""}</tr>`).join("")
-      : `<tr><td colspan="${editar ? 5 : 1}" class="table-empty">Nenhum chope cadastrado ainda.</td></tr>`;
+          ${dinheiro ? `<td>${MCPrecos.custoTexto(c.custo)}</td><td>${vendaTexto(c.venda)}</td>` : ""}${editar ? `<td>${badge(c.ativo)}</td><td>${actions(c)}</td>` : ""}</tr>`).join("")
+      : `<tr><td colspan="${dinheiro ? 5 : editar ? 3 : 1}" class="table-empty">Nenhum chope cadastrado ainda.</td></tr>`;
   }
 
   function renderTamanhos() {
@@ -81,7 +83,7 @@
 
   async function load() {
     const data = await MC.run(() => Promise.all([
-      MC.call("chopes:list", { todos: editar, custos: editar }),
+      MC.call("chopes:list", { todos: editar, custos: dinheiro }),
       editar ? MC.call("tamanhos:list", { todos: true }) : Promise.resolve([]),
     ]));
     if (!data) return;
@@ -90,6 +92,7 @@
     renderChopes();
     if (!editar) return;
     renderTamanhos();
+    if (!dinheiro) return;
     avisoSemPreco();
     renderPrecosNovo();
   }
@@ -98,7 +101,7 @@
   $("formChope").addEventListener("submit", async (e) => {
     e.preventDefault();
     let precos = {};
-    if (editar) {
+    if (dinheiro) {
       try { precos = MCPrecos.ler($("precosNovo")); } catch (err) { return MC.toast(err.message, "err"); }
     }
     const r = await MC.run(() => MC.call("chopes:create", { nome: $("chopeNome").value, ...precos }));

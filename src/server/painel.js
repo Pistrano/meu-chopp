@@ -2,7 +2,7 @@
    BarrilFacil — Painel do computador (dashboard:computador): monta a resposta a partir das consultas
    A perda NÃO é calculada aqui: vem pronta do banco, das mesmas funções do Relatório de perdas (fn_perdas_periodos para
    a lista e o gráfico de linhas, fn_perdas_periodo para o período escolhido, por chope), e passa pelo perdas.js, que tira
-   o dinheiro de quem não tem "catalogo:editar". O estoque por chope usa a regra do aviso de estoque baixo (alertas.js).
+   o dinheiro de quem não tem "dinheiro" (ver R$). O estoque por chope usa a regra do aviso de estoque baixo (alertas.js).
    ========================================================== */
 const perdas = require("./perdas");
 const { estoquePorChope } = require("./alertas");
@@ -39,7 +39,7 @@ function comSaiu(linhas, periodo) {
 /* periodos: o que fn_perdas_periodos devolve (ou null se o relatório de perdas não está instalado no banco);
    relatorio: fn_perdas_periodo do período escolhido (null sem período); estoque: barris não recolhidos da unidade
    ({ chope_id, chope_nome, estilo, status }); movimentacoes: queryMovements; semFuncionarios: como no dashboard:get.
-   dinheiro: a pessoa tem "catalogo:editar". fmtTs: data -> "AAAA-MM-DD HH:MM:SS" no fuso. */
+   dinheiro: a pessoa tem "dinheiro" (ver R$). fmtTs: data -> "AAAA-MM-DD HH:MM:SS" no fuso. */
 function montarPainelComputador({ periodos, relatorio, estoque = [], movimentacoes = [], semFuncionarios = null, semPerdas = null },
   { dinheiro, fmtTs }) {
   const lista = periodos ? perdas.montarPeriodos(periodos, { dinheiro, fmtTs }) : { inventarios: [], aberto: null, periodos: [] };

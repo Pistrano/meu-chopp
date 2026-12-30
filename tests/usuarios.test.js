@@ -64,17 +64,32 @@ describe("cargos, permissões, trocar cargo e apagar usuário", { skip: SEM_BANC
   after(async () => { if (srv) await srv.stop(); });
 
   /* ---------------- Permissões ---------------- */
+  /* O acesso de hoje de cada cargo de fábrica (desde o acesso por cargo, as abas também são chaves: "aba:<id do menu>") */
+  const ACESSO_OPERADOR = ["aba:dashboard", "aba:barris", "barris:cadastrar", "barris:recolher", "aba:torneiras", "torneiras:engatar",
+    "aba:historico", "aba:catalogo", "aba:relatorio", "aba:perdas", "aba:transferencias", "transferencias:enviar", "aba:pesagem", "pesagem:pesar"];
+  const ACESSO_GERENTE = ["aba:dashboard", "aba:barris", "barris:cadastrar", "barris:recolher", "aba:torneiras", "torneiras:engatar",
+    "torneiras:horario", "aba:historico", "aba:catalogo", "catalogo:editar", "aba:relatorio", "aba:perdas", "aba:transferencias",
+    "transferencias:enviar", "aba:pesagem", "pesagem:pesar", "pesagem:taras", "aba:vendas", "vendas", "aba:funcionarios", "funcionarios", "dinheiro"];
+  const ACESSO_ADMIN = ["aba:dashboard", "aba:barris", "barris:cadastrar", "barris:recolher", "aba:torneiras", "torneiras:engatar",
+    "torneiras:horario", "aba:historico", "auditoria", "aba:catalogo", "catalogo:editar", "aba:relatorio", "aba:perdas", "aba:transferencias",
+    "transferencias:enviar", "aba:pesagem", "pesagem:pesar", "pesagem:taras", "aba:vendas", "vendas", "aba:funcionarios", "funcionarios",
+    "aba:quiosques", "unidades", "aba:usuarios", "usuarios", "dinheiro", "exportar", "cargos"];
+
   test("a sessão traz o cargo, o rótulo e as permissões de cada um", async () => {
     const a = await admin.ok("auth:me");
     assert.equal(a.cargoLabel, "Administrador");
-    assert.deepEqual(a.permissoes, ["usuarios", "unidades", "auditoria", "exportar", "catalogo:editar", "funcionarios", "vendas", "torneiras:horario"]);
+    assert.equal(a.admin, true);
+    assert.deepEqual(a.permissoes, ACESSO_ADMIN);
     const g = await gerente.ok("auth:me");
     assert.equal(g.cargo, "gerente");
     assert.equal(g.cargoLabel, "Gerente");
-    assert.deepEqual(g.permissoes, ["catalogo:editar", "funcionarios", "vendas", "torneiras:horario"]);
+    assert.equal(g.quiosque, false);
+    assert.deepEqual(g.permissoes, ACESSO_GERENTE);
     const o = await operador.ok("auth:me");
     assert.equal(o.cargoLabel, "Operador");
-    assert.deepEqual(o.permissoes, []);
+    assert.equal(o.quiosque, true);
+    assert.deepEqual(o.permissoes, ACESSO_OPERADOR);
+    assert.deepEqual(o.abas, ["dashboard", "barris", "torneiras", "historico", "catalogo", "relatorio", "perdas", "transferencias", "pesagem"]);
   });
 
   test("o banco aceita só os cargos admin, gerente e operador", async () => {
@@ -163,7 +178,7 @@ describe("cargos, permissões, trocar cargo e apagar usuário", { skip: SEM_BANC
     await admin.ok("users:setRole", { id, cargo: "gerente", unidadeIds: [u.centro, u.pantanal] });
     const me = await paula.ok("auth:me");
     assert.equal(me.cargo, "gerente");
-    assert.deepEqual(me.permissoes, ["catalogo:editar", "funcionarios", "vendas", "torneiras:horario"]);
+    assert.deepEqual(me.permissoes, ACESSO_GERENTE);
     await paula.ok("chopes:update", { id: ids.pilsen, nome: "Louvada Pilsen" });
     assert.deepEqual((await paula.ok("units:list")).map((x) => x.id), [u.centro, u.pantanal]);
     const audit = await consulta(banco().from("auditoria").select("detalhe").eq("acao", "cargo_alterado").order("id"));
@@ -280,9 +295,9 @@ describe("cargos, permissões, trocar cargo e apagar usuário", { skip: SEM_BANC
     assert.ok((await consulta(banco().from("auditoria").select("id").eq("usuario_id", destino).eq("acao", "primeiro_acesso"))).length === 2);
     const aud = await consulta(banco().from("auditoria").select("detalhe").eq("acao", "usuario_apagado").order("id"));
     assert.equal(aud.at(-1).detalhe, `paulo@errado.test, histórico passado para paulo@barrilfacil.test (${engates + movs + transf} registros)`);
-    // o engate aparece no Histórico com o nome da outra conta
+    // o engate aparece no Histórico com o nome da outra conta (operador é conta do quiosque: "Não informado, pela conta")
     const hist = (await admin.ok("history:list", { unitId: u.centro, q: "E1" })).filter((m) => m.codigo === "E1");
-    assert.ok(hist.length >= 3 && hist.every((m) => m.responsavel === "Paulo Silva"), JSON.stringify(hist));
+    assert.ok(hist.length >= 3 && hist.every((m) => m.usuario === "Paulo Silva" && m.responsavel_conta === "Paulo Silva"), JSON.stringify(hist));
   });
 
   test("operador e gerente não apagam ninguém; usuário inexistente dá aviso", async () => {

@@ -33,7 +33,7 @@
 
   fUnidade.innerHTML = ctx.units.map((u) => `<option value="${u.id}">${esc(u.nome)}</option>`).join("");
   fUnidade.value = String(ctx.unitId);
-  document.querySelectorAll("[data-dinheiro]").forEach((el) => { el.hidden = !MC.pode("catalogo:editar"); });
+  document.querySelectorAll("[data-dinheiro]").forEach((el) => { el.hidden = !MC.pode("dinheiro"); });
 
   let lista = null;     // perdas:periodos da unidade: { inventarios (do mais novo ao mais velho), aberto, periodos }
   let cronologica = []; // inventários do mais velho para o mais novo (ordem dos campos De e Até)
