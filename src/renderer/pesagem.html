@@ -27,16 +27,21 @@
 
     <section class="panel" aria-labelledby="tituloInv">
       <h2 class="panel-title" id="tituloInv">Inventário</h2>
-      <div id="inventario" aria-live="polite"></div>
+      <div id="inventario">
+        <div id="invTopo" aria-live="polite"></div>
+        <div id="invLeitor" class="inv-leitor d-none"></div>
+        <div id="invLista"></div>
+      </div>
     </section>
 
     <section class="panel" aria-labelledby="tituloAvulsa">
       <h2 class="panel-title" id="tituloAvulsa">Pesagem avulsa</h2>
       <p class="panel-note" id="avulsaNota">Pese um barril engatado ou disponível fora do inventário. No disponível, o resultado passa a ser o saldo do barril.</p>
-      <div class="row g-3 align-items-end">
-        <div class="col-md-8"><label class="form-label" for="avulsaBarril">Barril</label>
+      <div id="avulsaLeitor" class="avulsa-leitor"></div>
+      <div class="row g-3 align-items-end avulsa-lista">
+        <div class="col-md-8"><label class="form-label" for="avulsaBarril">Ou escolha da lista</label>
           <select id="avulsaBarril" class="form-select"></select></div>
-        <div class="col-md-4"><button type="button" class="btn btn-mc btn-mc-sm" id="btnAvulsa">Pesar barril</button></div>
+        <div class="col-md-4"><button type="button" class="btn-ghost" id="btnAvulsa">Pesar barril</button></div>
       </div>
     </section>
 
@@ -61,6 +66,7 @@
   <script src="js/auth.js"></script>
   <script src="js/layout.js"></script>
   <script src="js/acoes-barril.js"></script>
+  <script src="js/leitor-codigo.js"></script>
   <script src="js/pesagem.js"></script>
 </body>
 </html>

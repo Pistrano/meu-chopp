@@ -3,7 +3,7 @@
    De cima para baixo: perda em dinheiro e em litros do período (com a diferença para o inventário anterior), o gráfico
    "Litros perdidos a cada inventário" (saiu × vendido, um ponto por período), o estoque por chope, as movimentações
    recentes e os chopes que mais saíram. Os gráficos são SVG feitos aqui, com as cores do tema.
-   O dinheiro só chega do servidor para quem tem "catalogo:editar" (d.dinheiro); a perda NÃO é calculada aqui.
+   O dinheiro só chega do servidor para quem tem "dinheiro" (ver R$; d.dinheiro); a perda NÃO é calculada aqui.
    Uso (dashboard.js): MCPainelComputador.render(dados, { ctx, aoEscolher(inventarioId) }).
    ========================================================== */
 window.MCPainelComputador = (() => {
@@ -210,7 +210,7 @@ window.MCPainelComputador = (() => {
       return `<li><span class="op-badge op-badge--${m.operacao}">${OP_CURTA[m.operacao] || MC.OP_LABELS[m.operacao] || ""}</span>` +
         `<span class="pp-mov-o-que"><b>#${esc(m.codigo)}</b> ${esc(MC.chopeLabel(m))}${det ? ` · ${esc(det)}` : ""}</span>` +
         `<span class="pp-mov-quando">${esc(quando(m.criado_em))}</span>` +
-        `<span class="pp-mov-quem">${esc(m.responsavel || "")}</span></li>`;
+        `<span class="pp-mov-quem">${esc(MC.quemFezTexto(m.responsavel, m.responsavel_conta))}</span></li>`;
     }).join("") : '<li class="pp-vazio">Nenhuma movimentação ainda. Cadastre o primeiro barril na aba Barris.</li>';
   }
 

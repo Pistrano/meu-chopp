@@ -190,7 +190,7 @@ const MCLancarHorario = (() => {
       okBtn.disabled = !!msg;
       $("#lhSai").innerHTML = temRet && t.ocupada
         ? `Sai: #${MC.esc(t.codigo)} · ${MC.esc(MC.chopeLabel(t) || "Chope")}${tamanho(t)}
-           <small>Engatado em ${tsTxt(t.engatado_em)}${t.engatado_por ? ` por ${MC.esc(t.engatado_por)}` : ""}</small>`
+           <small>Engatado em ${tsTxt(t.engatado_em)}${MC.quemFezPor(t.engatado_por, t.engatado_por_conta)}</small>`
         : "";
       modal.querySelectorAll("[data-estado]").forEach((b) => b.setAttribute("aria-checked", String(b.dataset.estado === estado)));
       const med = $("#lhMedida");

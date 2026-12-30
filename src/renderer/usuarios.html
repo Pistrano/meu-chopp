@@ -22,23 +22,29 @@
   <header id="appHeader" class="app-header"></header>
   <main class="dashboard-main">
     <div class="page-head">
-      <div><h1>Usuários</h1><p>Quem tem acesso ao sistema e a quais unidades cada pessoa pode acessar.</p></div>
+      <div><h1>Usuários</h1><p>O que cada cargo vê e pode fazer no app, e o cargo de cada pessoa. Mudar o acesso de um cargo muda de uma vez todas as contas com aquele cargo.</p></div>
     </div>
 
-    <section class="panel">
+    <section class="cargos-sec" aria-labelledby="tituloCargos">
+      <h2 class="sec-titulo" id="tituloCargos">Cargos</h2>
+      <div id="cargos" class="cargos-grade" aria-live="polite"></div>
+    </section>
+
+    <section class="panel" id="painelNovo">
       <h2 class="panel-title">Novo usuário</h2>
       <form id="formUser" class="row g-3 align-items-end" novalidate>
         <div class="col-md-4"><label class="form-label" for="nome">Nome</label><input id="nome" class="form-control" required></div>
         <div class="col-md-4"><label class="form-label" for="email">E-mail</label><input id="email" class="form-control" type="text" inputmode="email" autocomplete="off" placeholder="pessoa@empresa.com" required></div>
         <div class="col-md-4"><label class="form-label" for="cargo">Cargo</label>
-          <select id="cargo" class="form-select" aria-describedby="cargoInfo"><option value="admin">Administrador (todas as unidades)</option><option value="gerente">Gerente (só as unidades liberadas)</option><option value="operador" selected>Operador (só as unidades liberadas)</option></select></div>
-        <div class="col-12"><ul id="cargoInfo" class="cargo-info"></ul></div>
+          <select id="cargo" class="form-select" aria-describedby="cargoInfo"><option value="">Carregando…</option></select></div>
+        <div class="col-12"><p id="cargoInfo" class="cargo-info-texto"></p></div>
         <div class="col-12" id="unitsBox"><div class="form-label">Unidades que esta pessoa pode acessar</div><div id="unidades" class="check-list"></div></div>
         <div class="col-12"><button class="btn btn-mc btn-mc-sm" type="submit">Criar usuário</button>
           <span class="t-muted ms-2">O sistema gera uma senha temporária para você repassar.</span></div>
       </form>
     </section>
 
+    <h2 class="sec-titulo">Usuários</h2>
     <div class="table-card">
       <table>
         <thead><tr><th>Nome</th><th>E-mail</th><th>Cargo</th><th>Unidades</th><th>Situação</th><th></th></tr></thead>

@@ -1,13 +1,26 @@
 /* BarrilFacil — Mais > Pesagem: inventário da unidade, pesagem avulsa e taras dos vasilhames.
-   A pesagem em si (balança ou estimativa e "Quem está fazendo?") é a de acoes-barril.js (MCBarril.pesar). */
+   A pesagem em si (balança ou estimativa e "Quem está fazendo?") é a de acoes-barril.js (MCBarril.pesar).
+   No inventário em andamento e na pesagem avulsa, a etiqueta do barril pode ser lida pela câmera, pela pistola ou
+   digitada (o bloco de leitor-codigo.js, um em cada parte). O do inventário é montado uma vez num contêiner fixo
+   (#invLeitor): redesenhar a lista não desliga a câmera. Leu um barril que falta pesar: abre a pesagem dele; ao salvar,
+   a câmera abre de novo para o próximo. */
 (async () => {
   const ctx = await MCLayout.init("pesagem");
   if (!ctx) return;
 
   const invBox = document.getElementById("inventario");
+  const invTopo = document.getElementById("invTopo");
+  const invLeitorBox = document.getElementById("invLeitor");
+  const invLista = document.getElementById("invLista");
   const avulsaSel = document.getElementById("avulsaBarril");
   const tbodyTaras = document.getElementById("tbodyTaras");
-  const podeEditarTara = MC.pode("catalogo:editar");
+  // O que o cargo pode nesta aba (o servidor confere de novo). Sem "pesar", a tela só mostra.
+  const pesa = MC.pode("pesagem:pesar");          // inventário, pesagem avulsa e a tara de um vasilhame novo
+  const podeEditarTara = MC.pode("pesagem:taras"); // editar, desativar e apagar taras
+  if (!pesa) {
+    document.getElementById("avulsaLeitor").closest(".panel").hidden = true;
+    document.getElementById("btnNovaTara").hidden = true;
+  }
   let estado = { inventario: null, ultimo: null, barris: [] };
   let taras = [];
   const unidade = () => ctx.units.find((u) => u.id === ctx.unitId);
@@ -15,6 +28,9 @@
   const kg = (n) => Number(n).toLocaleString("pt-BR", { maximumFractionDigits: 2 });
 
   /* ---------- Inventário ---------- */
+  let leitorInv = null;  // o bloco de leitura do inventário (só com um inventário em andamento)
+  let piscar = null;     // id do barril que acabou de ser pesado: a borda do cartão pisca uma vez
+  let pesando = false;   // a janela de pesagem está aberta
   const situacao = (b) => {
     if (b.status === "em_uso") return b.torneira_numero ? `Em uso · Torneira ${b.torneira_numero}` : "Em uso";
     return MC.saldoTexto(b) ? MC.statusTexto(b) : "Disponível · cheio";
@@ -23,7 +39,7 @@
     const p = b.pesagem;
     if (p) {
       return `<span class="t-strong">${p.estimado ? "≈ " : ""}${MC.fmtLitros(p.litros)}</span> <span class="t-muted">(${p.estimado ? "estimado" : "pesado"})</span>
-        <br><span class="t-muted">${MC.esc(p.quem || "")} · ${MC.fmtDate(p.criado_em)}</span>`;
+        <br><span class="t-muted">${[MC.esc(MC.quemFezTexto(p.quem, p.quem_conta)), MC.fmtDate(p.criado_em)].filter(Boolean).join(" · ")}</span>`;
     }
     return b.precisa ? '<span class="inv-falta">Falta pesar</span>' : '<span class="t-muted">Cheio: entra como 100% sem pesar</span>';
   }
@@ -32,36 +48,129 @@
     const { inventario, ultimo, barris } = estado;
     const ultimoTxt = ultimo ? `Último inventário concluído em ${MC.fmtDate(ultimo.concluido_em)}.` : "Nenhum inventário concluído nesta unidade ainda.";
     if (!inventario) {
-      invBox.innerHTML = `<p class="panel-note">Pese todos os barris engatados e os disponíveis que voltaram de uma torneira com chope.
+      soltarLeitorInv();
+      invTopo.innerHTML = `<p class="panel-note">Pese todos os barris engatados e os disponíveis que voltaram de uma torneira com chope.
         Os disponíveis cheios entram como 100%, sem pesar. ${MC.esc(ultimoTxt)}</p>
-        <button type="button" class="btn btn-mc btn-mc-sm" data-act="iniciar">Começar inventário</button>`;
+        ${pesa ? '<button type="button" class="btn btn-mc btn-mc-sm" data-act="iniciar">Começar inventário</button>' : ""}`;
+      invLista.innerHTML = "";
       return;
     }
     const precisam = barris.filter((b) => b.precisa);
     const faltam = precisam.filter((b) => !b.pesagem);
     const cheios = barris.filter((b) => !b.precisa && !b.pesagem).length;
-    invBox.innerHTML = `<div class="inv-status">
+    const feitos = precisam.length - faltam.length;
+    invTopo.innerHTML = `<div class="inv-status">
         <span class="op-badge op-badge--em_uso">Em andamento</span>
         <span class="t-muted">Começado em ${MC.fmtDate(inventario.iniciado_em)}${inventario.iniciado_por ? ` por ${MC.esc(inventario.iniciado_por)}` : ""}</span>
-        <span class="inv-progresso">${precisam.length - faltam.length} de ${plural(precisam.length, "barril pesado", "barris pesados")}</span>
+        <span class="inv-progresso">${feitos} de ${plural(precisam.length, "barril pesado", "barris pesados")}</span>
       </div>
+      <div class="inv-barra" role="progressbar" aria-label="Barris pesados" aria-valuemin="0" aria-valuemax="${precisam.length}" aria-valuenow="${feitos}">
+        <i style="width:${precisam.length ? Math.round((feitos / precisam.length) * 100) : 100}%"></i></div>`;
+    if (pesa) garantirLeitorInv();
+    invLista.innerHTML = `
       ${barris.length ? `<div class="table-card"><table>
         <thead><tr><th>Barril</th><th>Tamanho</th><th>Situação</th><th>Pesagem</th><th></th></tr></thead>
-        <tbody>${barris.map((b) => `<tr>
+        <tbody>${barris.map((b) => `<tr${b.id === piscar ? ' class="inv-flash"' : ""}>
           <td><span class="t-strong">#${MC.esc(b.codigo)}</span><br><span class="t-muted">${MC.esc(MC.chopeLabel(b))}</span></td>
           <td>${MC.fmtLitros(b.tamanho_l)}</td>
           <td>${MC.esc(situacao(b))}</td>
           <td>${pesagemCell(b)}</td>
-          <td><div class="row-actions"><button type="button" class="${b.precisa && !b.pesagem ? "btn btn-mc btn-mc-sm" : "btn-ghost"}" data-act="pesar" data-id="${b.id}">${b.pesagem ? "Pesar de novo" : "Pesar"}</button></div></td>
+          <td><div class="row-actions">${pesa ? `<button type="button" class="${b.precisa && !b.pesagem ? "btn btn-mc btn-mc-sm" : "btn-ghost"}" data-act="pesar" data-id="${b.id}">${b.pesagem ? "Pesar de novo" : "Pesar"}</button>` : ""}</div></td>
         </tr>`).join("")}</tbody></table></div>`
         : '<p class="panel-note">Nenhum barril engatado ou disponível nesta unidade.</p>'}
       <div class="inv-acoes">
-        <button type="button" class="btn btn-mc btn-mc-sm" data-act="concluir"${faltam.length ? " disabled" : ""}>Concluir inventário</button>
+        ${pesa ? `<button type="button" class="btn btn-mc btn-mc-sm" data-act="concluir"${faltam.length ? " disabled" : ""}>Concluir inventário</button>` : ""}
         ${faltam.length
           ? `<span class="inv-falta">Falta pesar ${plural(faltam.length, "barril", "barris")}.</span>`
           : `<span class="inv-ok">Tudo pesado.${cheios ? ` ${plural(cheios, "barril cheio entra", "barris cheios entram")} como 100%.` : ""}</span>`}
       </div>`;
+    piscar = null;
   }
+
+  /* ---------- Leitura da etiqueta no inventário ---------- */
+  function garantirLeitorInv() {
+    if (leitorInv) return;
+    invLeitorBox.classList.remove("d-none");
+    leitorInv = MCLeitor.montar(invLeitorBox, { unitId: () => ctx.unitId, aoAchar: acharNoInventario, saidaNoTopo: true });
+  }
+  // Troca de unidade ou inventário concluído: desliga a câmera e tira o bloco
+  function soltarLeitorInv() {
+    if (leitorInv) leitorInv.destruir();
+    leitorInv = null;
+    invLeitorBox.innerHTML = "";
+    invLeitorBox.className = "inv-leitor d-none";
+  }
+  // Para o próximo barril: lido pela câmera, ela abre de novo; digitado ou pela pistola, o campo volta a ter foco
+  function proximo(leitor, origem, manterMensagem = false) {
+    if (origem === "camera") leitor.abrir({ manterMensagem });
+    else leitor.focar();
+  }
+
+  async function acharNoInventario(achado, { origem } = {}) {
+    const leitor = leitorInv;
+    if (!leitor || !estado.inventario) return;
+    if (pesando) { leitor.limpar(); return; } // a janela de pesagem já está aberta
+    const motivo = MCLeitor.motivo(achado, { unitId: ctx.unitId, acao: "pesar" });
+    if (motivo) { leitor.erro(motivo); return; }
+    let b = estado.barris.find((x) => x.id === achado.id);
+    if (!b) { await loadInventario(); b = estado.barris.find((x) => x.id === achado.id); } // a lista pode estar velha
+    if (leitorInv !== leitor) return; // trocou de unidade ou o inventário foi concluído
+    if (!b) { leitor.erro(`O barril #${achado.codigo} não está na lista deste inventário.`); return; }
+    const cod = MC.esc(b.codigo);
+    const botoes = (rotulo) => `<div class="leitor-msg-acoes">
+        <button type="button" class="btn-ghost" data-leitor="pesar" data-id="${b.id}" data-origem="${origem}">${rotulo}</button>
+        <button type="button" class="btn btn-mc btn-mc-sm" data-leitor="proximo" data-origem="${origem}">Ler o próximo</button></div>`;
+    if (b.pesagem) {
+      const p = b.pesagem;
+      const quando = [MC.quemFezTexto(p.quem, p.quem_conta), MC.fmtDate(p.criado_em)].filter(Boolean).join(", ");
+      leitor.mostrar(`<div class="leitor-msg leitor-msg--aviso" role="status"><b>O #${cod} já foi pesado neste inventário</b>:
+        ${p.estimado ? "≈ " : ""}${MC.fmtLitros(p.litros)}${quando ? ` (${MC.esc(quando)})` : ""}.${botoes("Pesar de novo")}</div>`);
+      return;
+    }
+    if (!b.precisa) {
+      leitor.mostrar(`<div class="leitor-msg leitor-msg--aviso" role="status"><b>O #${cod} está cheio e fechado</b>: entra como 100% sem pesar.${botoes("Pesar mesmo assim")}</div>`);
+      return;
+    }
+    leitor.limpar();
+    pesarPeloLeitor(b, origem);
+  }
+
+  async function pesarPeloLeitor(b, origem) {
+    const leitor = leitorInv;
+    if (!leitor || pesando) return;
+    pesando = true;
+    leitorAvulsa.parar();
+    let r = null;
+    try {
+      r = await MCBarril.pesar({ barril: b, unitId: ctx.unitId, inventarioId: estado.inventario.id, avisar: false });
+    } finally {
+      pesando = false;
+    }
+    if (leitorInv !== leitor) return;
+    if (!r) { proximo(leitor, origem); return; } // cancelou: a câmera volta (fecha em "Fechar câmera")
+    piscar = b.id;
+    await loadInventario();
+    loadAvulsa();
+    loadTaras();
+    if (leitorInv !== leitor) return;
+    const faltam = estado.barris.filter((x) => x.precisa && !x.pesagem).length;
+    const litros = `${r.estimado ? "≈ " : ""}${MC.fmtLitros(r.litros)}`;
+    if (faltam) {
+      leitor.ok(`#${r.codigo} pesado: ${litros}. Faltam ${plural(faltam, "barril", "barris")}. Leia o próximo.`);
+      proximo(leitor, origem, true);
+    } else {
+      leitor.ok(`#${r.codigo} pesado: ${litros}. Todos pesados. Já pode concluir o inventário.`);
+    }
+  }
+
+  // Botões do aviso (já pesado, cheio e fechado): pesar mesmo assim ou ler o próximo
+  invLeitorBox.addEventListener("click", (e) => {
+    const btn = e.target.closest("[data-leitor]");
+    if (!btn || !leitorInv) return;
+    if (btn.dataset.leitor === "proximo") { leitorInv.limpar(); proximo(leitorInv, btn.dataset.origem); return; }
+    const b = estado.barris.find((x) => x.id === Number(btn.dataset.id));
+    if (b) { leitorInv.limpar(); pesarPeloLeitor(b, btn.dataset.origem); }
+  });
 
   async function loadInventario() {
     const r = await MC.run(() => MC.call("inventarios:atual", { unitId: ctx.unitId }));
@@ -82,6 +191,7 @@
   }
 
   async function concluir() {
+    if (leitorInv) leitorInv.parar();
     const precisam = estado.barris.filter((b) => b.precisa).length;
     const cheios = estado.barris.filter((b) => !b.precisa && !b.pesagem).length;
     const funcionario = await MC.escolherFuncionario(ctx.unitId);
@@ -112,13 +222,37 @@
     if (btn.dataset.act === "iniciar") return iniciar();
     if (btn.dataset.act === "concluir") return concluir();
     const b = estado.barris.find((x) => x.id === Number(btn.dataset.id));
-    if (!b || !estado.inventario) return;
-    const r = await MCBarril.pesar({ barril: b, unitId: ctx.unitId, inventarioId: estado.inventario.id });
-    if (r) { loadInventario(); loadAvulsa(); loadTaras(); }
+    if (!b || !estado.inventario || pesando) return;
+    // Pelo botão da lista: as câmeras desligam enquanto a janela está aberta
+    if (leitorInv) leitorInv.parar();
+    leitorAvulsa.parar();
+    pesando = true;
+    let r = null;
+    try { r = await MCBarril.pesar({ barril: b, unitId: ctx.unitId, inventarioId: estado.inventario.id }); } finally { pesando = false; }
+    if (r) {
+      if (leitorInv) leitorInv.limpar(); // a mensagem do leitor ("Faltam N") ficaria velha
+      piscar = b.id;
+      loadInventario(); loadAvulsa(); loadTaras();
+    }
   });
 
-  /* ---------- Pesagem avulsa ---------- */
+  /* ---------- Pesagem avulsa ----------
+     Pela etiqueta (outro bloco de leitura, separado do inventário) ou pela lista, embaixo */
   let avulsos = [];
+  const leitorAvulsa = MCLeitor.montar(document.getElementById("avulsaLeitor"), {
+    unitId: () => ctx.unitId,
+    aoAchar: async (achado) => {
+      if (pesando) return;
+      const motivo = MCLeitor.motivo(achado, { unitId: ctx.unitId, acao: "pesar" });
+      if (motivo) { leitorAvulsa.erro(motivo); return; }
+      leitorAvulsa.limpar();
+      if (leitorInv) leitorInv.parar();
+      pesando = true;
+      let r = null;
+      try { r = await MCBarril.pesar({ barril: achado, unitId: ctx.unitId }); } finally { pesando = false; }
+      if (r) { loadAvulsa(); loadInventario(); loadTaras(); }
+    },
+  });
   async function loadAvulsa() {
     const lista = await MC.run(() => MC.call("barris:list", { unitId: ctx.unitId }));
     if (!lista) return;
@@ -135,7 +269,12 @@
   document.getElementById("btnAvulsa").addEventListener("click", async () => {
     const b = avulsos.find((x) => x.id === Number(avulsaSel.value));
     if (!b) { avulsaSel.focus(); return MC.toast("Escolha o barril que vai ser pesado.", "err"); }
-    const r = await MCBarril.pesar({ barril: b, unitId: ctx.unitId });
+    if (pesando) return;
+    if (leitorInv) leitorInv.parar();
+    leitorAvulsa.parar();
+    pesando = true;
+    let r = null;
+    try { r = await MCBarril.pesar({ barril: b, unitId: ctx.unitId }); } finally { pesando = false; }
     if (r) { loadAvulsa(); loadInventario(); loadTaras(); }
   });
 
@@ -215,6 +354,10 @@
   });
 
   async function load() {
+    // Outra unidade: o leitor do inventário sai (volta com o inventário dela) e o da avulsa começa limpo
+    soltarLeitorInv();
+    leitorAvulsa.parar();
+    leitorAvulsa.limpar();
     document.getElementById("subtitle").textContent =
       `Quanto chope tem em cada barril de ${unidade().nome}: inventário, pesagem avulsa e as taras dos vasilhames.`;
     await Promise.all([loadInventario(), loadAvulsa(), loadTaras()]);

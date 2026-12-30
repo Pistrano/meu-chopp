@@ -122,11 +122,11 @@ registrado está no banco.
 ## Menu
 
 - Abas principais, sempre visíveis: **Painel**, **Barris**, **Torneiras** e **Histórico**.
-- O botão **Mais** abre as outras telas: Chopes, Relatório de barris, Relatório de perdas, Transferências, Pesagem, Vendas e
-  Funcionários (administrador e gerente) e, para o administrador, Unidades e Usuários.
+- O botão **Mais** abre as outras telas: Chopes, Relatório de barris, Relatório de perdas, Transferências, Pesagem, Vendas,
+  Funcionários, Unidades e Usuários. Cada pessoa só vê as abas marcadas no cargo dela (veja *Cargos e permissões*).
   Quando a tela aberta está dentro do Mais, o botão fica destacado com o nome dela. Toda tela nova entra no Mais por padrão
   (em `src/renderer/js/layout.js`, `principal: true` coloca uma tela nas abas principais).
-- Clicar na logo leva ao Painel. Depois do login, o sistema abre no Painel.
+- Clicar na logo leva ao Painel (ou à primeira aba do cargo, se ele não tem o Painel). Depois do login, o sistema abre ali.
 - No celular e no tablet, o menu fica numa barra embaixo e o Mais vira ☰.
 
 ## Painel
@@ -156,7 +156,7 @@ outra pela largura da tela, e girar o tablet ou mudar o tamanho da janela troca 
   - **Chopes que mais saíram**: duas barras por chope (*Saiu dos barris* e *Vendido*), só os que saíram no período, do
     que mais saiu para o que menos saiu, com os litros, a perda em % e, para quem vê dinheiro, em R$.
   - **A perda não é calculada de novo**: vem de `fn_perdas_periodos` e `fn_perdas_periodo`, as mesmas funções do
-    Relatório de perdas. O R$ só vai para quem tem `catalogo:editar`; para o operador o servidor nem manda, e a caixa
+    Relatório de perdas. O R$ só vai para quem tem `dinheiro`; para os outros o servidor nem manda, e a caixa
     mostra *Só administrador e gerente veem.* Litros e % são para todos.
   - **Sem dados**: com menos de dois inventários completos, as caixinhas, o gráfico e as barras dão lugar a *A perda
     aparece depois do segundo inventário completo*, e o estoque (sem a coluna do que saiu) e as movimentações aparecem
@@ -194,25 +194,46 @@ outra pela largura da tela, e girar o tablet ou mudar o tamanho da janela troca 
 
 ## Cargos e permissões
 
-Três cargos. O dia a dia (barris, engates e retiradas, transferências, histórico e os relatórios de barris e de perdas) é de todos;
-o resto depende da permissão do cargo:
+O acesso é do **cargo**, não da pessoa: cada conta tem um cargo, e o Administrador escolhe na aba **Usuários** quais abas
+e quais ações cada cargo tem, marcando caixas. Mudar o acesso de um cargo muda de uma vez todas as contas com aquele cargo,
+na próxima chamada de cada uma (o cache da sessão é de 60 s e é limpo na hora ao salvar), sem sair e entrar.
 
-| Permissão | Administrador | Gerente | Operador |
+- **De fábrica:** Administrador (tudo, sempre; não pode ser mudado, para ninguém ficar trancado para fora), Gerente e
+  Operador. Gerente e Operador podem ser mudados e têm *Voltar ao padrão*. Cargos novos (*+ Novo cargo*) começam como o
+  Operador e podem ser apagados quando nenhuma conta os usa.
+- **Abas** (`aba:<id>`): Painel, Barris, Torneiras, Histórico, Chopes, Relatório de barris, Relatório de perdas,
+  Transferências, Pesagem, Vendas, Funcionários, Unidades e Usuários. Aba desmarcada some do menu, a tela manda para a
+  primeira aba do cargo, e as rotas dela respondem *Você não tem permissão para esta ação.*
+- **Ações, dentro de cada aba:** `barris:cadastrar`, `barris:recolher`, `torneiras:engatar`, `torneiras:horario`,
+  `auditoria` (no Histórico), `catalogo:editar` (editar chopes, preços e tamanhos), `transferencias:enviar` (enviar e
+  receber), `pesagem:pesar` (pesar, inventário e cadastrar a tara de um vasilhame novo), `pesagem:taras` (editar,
+  desativar e apagar taras), `vendas`, `funcionarios`, `unidades` e `usuarios`. Ação de uma aba desmarcada não vale.
+- **Em todas as abas:** `dinheiro` (custo do litro e R$ no Painel, nos relatórios e nos chopes; sem ele o servidor nem
+  manda esses campos) e `exportar` (CSV).
+- **Conta do quiosque** (caixa do cargo): pergunta *Quem está fazendo?* em toda ação com barril e a sessão dura 12 horas
+  sem uso. De fábrica, só o Operador.
+- **Só o Administrador:** criar, mudar e apagar cargos (`cargos`, não aparece nas caixas), passar alguém para
+  Administrador e mexer na conta de outro Administrador. Quem tem `usuarios` vê os cargos, mas não muda; ninguém troca o
+  próprio cargo, e quem não é Administrador não troca as próprias unidades.
+
+| Acesso de fábrica | Administrador | Gerente | Operador |
 |---|:-:|:-:|:-:|
-| `usuarios`: criar, trocar cargo, desativar e apagar usuários | ✓ | | |
-| `unidades`: aba Unidades e cadastro de torneiras | ✓ | | |
-| `auditoria`: aba Auditoria do sistema, no Histórico | ✓ | | |
-| `exportar`: CSV de estoque, de movimentações e dos relatórios de barris e de perdas | ✓ | | |
-| `catalogo:editar`: editar, desativar, reativar e apagar chopes; ver e mudar o custo por litro; cadastrar e desativar tamanhos de barril; editar, desativar e apagar taras dos vasilhames; custo do litro e R$ no Relatório de perdas | ✓ | ✓ | |
-| `funcionarios`: funcionários do quiosque | ✓ | ✓ | |
-| `vendas`: Vendas (importar, cancelar e o de-para dos produtos; o gerente só nas unidades dele) | ✓ | ✓ | |
-| `torneiras:horario`: *Lançar com horário* na aba Torneiras (engate e retirada com o horário em que aconteceram) | ✓ | ✓ | |
+| Painel, Barris, Torneiras, Histórico, Chopes, Relatórios de barris e de perdas, Transferências e Pesagem | ✓ | ✓ | ✓ |
+| Cadastrar e recolher barris, engatar e retirar, enviar e receber, pesar e fazer inventário | ✓ | ✓ | ✓ |
+| Lançar com horário, editar chopes e taras, Vendas, Funcionários e ver R$ | ✓ | ✓ | |
+| Auditoria, Unidades, Usuários, exportar CSV e cargos | ✓ | | |
+| Conta do quiosque | | | ✓ |
 | Unidades que vê | todas | as liberadas | as liberadas |
 
-- A tabela fica num lugar só: `PERMISSOES` em `src/server/api.js`. As rotas pedem uma permissão com
-  `handle(canal, fn, { perm: "exportar" })` e respondem *Você não tem permissão para esta ação.* para quem não tem.
-- As telas perguntam com `MC.pode("exportar")` (a lista vem do servidor no login). Botão com `data-perm="exportar"`
-  some sozinho para quem não tem; item do menu com `perm` também, e a tela manda de volta para o Painel.
+- **Banco:** tabela `cargos` (`nome`, `base` = admin, gerente ou operador nos de fábrica, `acesso` = as chaves marcadas,
+  `quiosque`) e `usuarios.cargo_id`, em `supabase/migrations/20261228000000_acesso_por_cargo.sql`. A coluna antiga
+  `usuarios.cargo` continua, acertada por um gatilho (`fn_usuarios_cargo_combinar`): cargo novo grava a base mais próxima
+  (ou *operador*), e o servidor antigo continua funcionando com o banco novo.
+- **Servidor:** as listas das abas e ações ficam em `ACESSO_ABAS` e `ACESSO_GERAIS`, no topo de `src/server/api.js`
+  (o padrão de fábrica em `ACESSO_PADRAO`). As rotas pedem com `handle(canal, fn, { aba: "historico", perm: "exportar" })`
+  (`aba` aceita uma lista: basta uma delas; `perm` aceita uma lista: precisa de todas).
+- **Telas:** perguntam com `MC.pode("exportar")` (a lista vem do servidor no login, com `aba:` na frente das abas).
+  Botão com `data-perm="exportar"` some sozinho para quem não tem; cada item do menu pede a aba dele.
 
 ## Conforto de uso
 
@@ -222,7 +243,7 @@ o resto depende da permissão do cargo:
 - **Painel atualizado automaticamente:** o resumo e as movimentações recentes são recarregados a cada minuto e quando a tela volta a ficar visível.
 - **Confirmações de ações importantes:** transferências, recolhimento de barris, desativação de usuários/unidades/torneiras/funcionários, apagar usuário ou chope e geração de senha temporária pedem confirmação antes de alterar os dados. No celular do quiosque, o cadastro de barril também pede confirmação, junto com a escolha de quem está fazendo.
 - **Painel:** no computador, *barris no estoque* e *vazios para recolher* abrem a aba Barris (os vazios já filtrados); no celular, as linhas de *Sua loja agora*. O sino atualiza os alertas a cada minuto e avisa quando um chope em operação tem 2 ou menos barris disponíveis na unidade.
-- **Relatório de estoque:** na aba Barris, *Exportar estoque (CSV)* (só administrador) baixa os barris em operação com chope, tamanho, situação, validade, unidade, torneira e o funcionário da última ação.
+- **Relatório de estoque:** na aba Barris, *Exportar estoque (CSV)* (quem tem `exportar`; de fábrica, só o administrador) baixa os barris em operação com chope, tamanho, situação, validade, unidade, torneira e o funcionário da última ação.
 - **Ordenar tabelas:** clique no título da coluna (Barris, Histórico, Transferências, Usuários e Relatório de barris). Primeiro clique ordena de forma
   crescente, o segundo decrescente, o terceiro volta à ordem original. Campos vazios ficam sempre no fim. No Histórico a ordem vale
   para as linhas carregadas (até 300), não para o banco inteiro. A ordem inicial é a do horário da movimentação, do mais
@@ -323,11 +344,11 @@ o botão e a rota recusa).
   no histórico da torneira, *Engate lançado com horário por X em ...* (e o mesmo para a retirada); na aba Histórico, a
   etiqueta *horário informado* na data; no CSV do Histórico, *(horário informado; lançado em ...)* na observação.
 
-## Leitura da etiqueta do barril (engatar e transferir)
+## Leitura da etiqueta do barril (engatar, transferir e pesar)
 
 A etiqueta do barril é um código de barras 1D só com o código, no formato `BA5-1463` (`BA2` = 20 L, `BA3` = 30 L,
-`BA5` = 50 L). O bloco de leitura (`src/renderer/js/leitor-codigo.js`, `MCLeitor`) fica no engate da aba Torneiras e no
-envio da aba Transferências, com três jeitos de ler:
+`BA5` = 50 L). O bloco de leitura (`src/renderer/js/leitor-codigo.js`, `MCLeitor`) fica no engate da aba Torneiras, no
+envio da aba Transferências e em *Mais > Pesagem* (inventário e pesagem avulsa), com três jeitos de ler:
 
 - **Câmera:** o botão *Ler código com a câmera* abre a câmera traseira na própria janela e lê continuamente, sem tirar
   foto. Ao ler, vibra (quando o aparelho deixa), desliga a câmera e procura o barril. Usa o `BarcodeDetector` do
@@ -336,6 +357,7 @@ envio da aba Transferências, com três jeitos de ler:
   e EAN-13. O mesmo código precisa sair em dois quadros seguidos (evita leitura errada de imagem tremida); outro código de
   barras (de um produto, por exemplo) só gera um aviso e a leitura continua. A câmera desliga ao fechar a janela, ao
   trocar de aba ou com a tela apagada, e só funciona em HTTPS (o servidor manda `Permissions-Policy: camera=(self)`).
+  Só uma câmera fica ligada por vez na tela: abrir a de outro bloco desliga a anterior.
 - **Pistola leitora** (USB ou Bluetooth): ela "digita" o código e manda Enter no campo *Digite ou use a pistola*. No
   computador o campo já abre com o foco; no celular, um toque nele basta. Depois de cada leitura o foco volta ao campo
   (na transferência, para bipar em sequência).
@@ -353,6 +375,8 @@ link para a aba Barris). Barril de unidade sem acesso mostra só o código e o n
   já está na lista. *Escolher da lista* adiciona barris sem etiqueta legível. Com o destino escolhido, **Enviar N barris**
   mostra uma confirmação com todos e cria uma transferência por barril (`transfer:create`): se uma falhar, as outras
   seguem e a tela mostra quais falharam e por quê (essas continuam na lista). O recebimento no destino não mudou.
+- **Pesar (inventário e avulsa):** só passam o engatado e o disponível desta unidade; o vazio mostra *Barril vazio não
+  entra no inventário* e os outros casos, a mensagem de sempre. Detalhes em *Pesagem*.
 
 ## Validade e recolhimento
 
@@ -387,15 +411,24 @@ Ainda não há relatório de perda: esta parte só grava os dados.
 - **Saldo:** o barril que voltou com chope aparece como *Disponível · 18,2 L* (ou *≈ 37,5 L* quando estimado) na lista de
   barris, na lista do engate, no CSV do estoque e nas movimentações recentes do Painel. Engatado de novo, o engate começa
   com o saldo. Retirado vazio, o saldo zera.
-- **Taras dos vasilhames (Mais > Pesagem):** peso do barril vazio por tamanho. Qualquer cargo cadastra; editar, desativar e
-  apagar ficam com administrador e gerente (`catalogo:editar`). Pode haver mais de uma ativa por tamanho: a padrão é a
+- **Taras dos vasilhames (Mais > Pesagem):** peso do barril vazio por tamanho. Quem pesa (`pesagem:pesar`) cadastra; editar,
+  desativar e apagar ficam com quem tem `pesagem:taras` (de fábrica, administrador e gerente). Pode haver mais de uma ativa por tamanho: a padrão é a
   ativa mais recente, e o diálogo da balança deixa trocar. Sem tara para o tamanho, a primeira pesagem pede o peso do
   vasilhame vazio e salva como tara. Tara usada em pesagem não é apagada, só desativada (a pesagem guarda uma cópia do peso).
 - **Inventário (Mais > Pesagem):** *Começar inventário* lista os barris engatados (com a torneira) e os disponíveis.
   Cada engatado e cada disponível com saldo precisa ser pesado (balança ou estimativa); os disponíveis cheios entram como
   100% sem pesar. *Concluir inventário* só habilita com todos pesados. O status dos barris não muda; o disponível pesado
   passa a ter o saldo novo. Um inventário aberto por unidade.
-- **Pesagem avulsa (Mais > Pesagem):** pesa um barril engatado ou disponível fora do inventário.
+  - **Ler pela câmera:** com o inventário em andamento, uma barra verde mostra quantos já foram pesados e, logo abaixo,
+    fica o bloco de leitura (todos os cargos; no computador o campo já abre com o foco). Leu um barril da lista que
+    falta pesar: a pesagem dele abre na hora. Ao salvar, a mensagem verde diz quantos faltam, o cartão do barril pisca
+    (sem animação com *reduzir movimento*) e a câmera reabre para o próximo; com todos pesados, ela fica fechada e o
+    inventário pode ser concluído. Já pesado neste inventário: aviso com os litros, quem e quando, e *Pesar de novo* ou
+    *Ler o próximo*. Cheio e fechado: avisa que entra como 100% sem pesar, com *Pesar mesmo assim*. Cancelar a pesagem
+    volta para a câmera. Lido pela pistola ou digitado, o foco volta ao campo em vez de abrir a câmera. A lista e o
+    botão *Pesar* de cada linha continuam iguais.
+- **Pesagem avulsa (Mais > Pesagem):** pesa um barril engatado ou disponível fora do inventário. O bloco de leitura
+  fica no alto (leu, abre a pesagem); a lista continua embaixo, em *Ou escolha da lista*.
 - Todos os cargos pesam; o operador escolhe o funcionário. Tudo vai para a *Auditoria*.
 - **Histórico:** operações novas *Retirado com chope* e *Pesagem* (com filtro), com data, quem, litros e *pesado* ou
   *estimado*; também no CSV. O Painel não mostra as pesagens (um inventário encheria as movimentações recentes).
@@ -431,8 +464,8 @@ Ainda não há relatório de perda: esta parte só grava os dados.
 - O chope tem só o **nome** (sem estilo). O barril é cadastrado escolhendo o chope do catálogo; se ele ainda não existe,
   a opção *+ Cadastrar novo chope…* cria o chope sem sair da tela. A tabela `estilos` e a coluna `barris.estilo` continuam
   no banco: `barris.estilo` recebe o nome do chope, e o barril antigo sem chope do catálogo aparece pelo estilo gravado nele.
-- Aba **Chopes** (todos): lista do catálogo e cadastro de chope novo. Editar, desativar, reativar, apagar e os preços são do
-  administrador e do gerente (`catalogo:editar`). Renomear atualiza os barris daquele chope; desativar só tira o chope do
+- Aba **Chopes** (todos): lista do catálogo e cadastro de chope novo. Editar, desativar, reativar e apagar são de quem tem
+  `catalogo:editar`; os preços, de quem tem também `dinheiro` (de fábrica, administrador e gerente). Renomear atualiza os barris daquele chope; desativar só tira o chope do
   cadastro de barris novos (os barris antigos continuam com ele).
 - **Apagar** (administrador e gerente), para o que foi cadastrado errado: só apaga chope que nenhum barril usa (os preços
   dele vão junto). Se algum barril usa, o app avisa quantos e sugere desativar ou editar o nome.
@@ -441,10 +474,10 @@ Ainda não há relatório de perda: esta parte só grava os dados.
   *+ Novo tamanho…* do cadastro de barril (litros inteiros ou com uma casa; prefixo do código opcional) ou pela seção
   *Tamanhos de barril* da aba Chopes, que mostra quantos barris usam cada um. Tamanho repetido é recusado. Tamanho não é
   apagado, só desativado: some do cadastro de barril e dos campos de preço, e o servidor recusa barril com ele.
-- **Custo por litro** (só administrador e gerente veem; o operador não recebe custo em nenhuma resposta):
+- **Custo por litro** (só quem tem `dinheiro` vê; os outros não recebem custo em nenhuma resposta):
   - Caixa desmarcada: um *Custo por litro (R$)* para qualquer tamanho. Marcada: o preço do barril de cada tamanho ativo, e o
     servidor grava `custo_litro = preço ÷ litros` (20 L a R$ 300,00 = R$ 15,00/L). Tamanho vazio fica *Sem preço*.
-  - Chope novo pela aba Chopes exige o preço. O operador cria chope só com o nome (no cadastro de barril), e ele fica *Sem preço*.
+  - Chope novo pela aba Chopes exige o preço. Quem não tem `catalogo:editar` e `dinheiro` cria chope só com o nome, e ele fica *Sem preço*.
   - Botão **Preços**: os valores atuais, o *Início* (hoje, editável) e o histórico. Salvar grava linhas novas em
     `custos_chope` (só o que mudou), sem apagar as antigas. Dá para trocar entre preço único e por tamanho.
   - No topo da aba Chopes, *N chopes sem preço*, contando o chope sem preço num tamanho (ex.: um tamanho novo).
@@ -520,8 +553,8 @@ Quanto chope saiu dos barris e quanto o caixa vendeu entre dois inventários con
 - Sem venda importada para nenhum dia do período: *Faltam as vendas deste período* e a perda não é calculada (o que saiu
   continua aparecendo). Com alguns dias sem importação, o aviso lista os dias (a perda aparece maior do que é).
 - Clicar no nome do chope mostra barril por barril (no início, chegou ou recebido, enviado, no fim e o que saiu).
-- **Dinheiro** (custo do litro e R$): só administrador e gerente (`catalogo:editar`); para o operador esses campos nem saem
-  do servidor. *Exportar CSV* (mesmo formato do Relatório de barris): só o administrador (`exportar`), com auditoria
+- **Dinheiro** (custo do litro e R$): só quem tem `dinheiro` (de fábrica, administrador e gerente); para os outros esses
+  campos nem saem do servidor. *Exportar CSV* (mesmo formato do Relatório de barris): só o administrador (`exportar`), com auditoria
   *relatorio_perdas_exportado*. *Imprimir*: todos.
 - No celular (abaixo de 640 px) cada chope vira um cartão, com o nome da coluna em cima de cada número.
 - As contas ficam no banco: `fn_perdas_periodo(unidade, inventário do início, inventário do fim)` e
@@ -532,9 +565,13 @@ Quanto chope saiu dos barris e quanto o caixa vendeu entre dois inventários con
 
 ## Usuários
 
-- Aba **Usuários** (administrador): cria a conta com uma senha temporária, escolhe o cargo e as unidades de gerentes e operadores.
-- **Cargo:** troca o cargo de outra pessoa (ninguém troca o próprio). Gerente e operador precisam de ao menos uma unidade.
-  Vale na próxima ação da pessoa, sem precisar sair; o menu novo aparece na próxima tela que ela abrir.
+- Aba **Usuários**: no alto, os **Cargos** (um cartão por cargo, com *Alterado*, *Novo* e *Conta do quiosque*, quantas contas
+  usam e o resumo do acesso). *Editar acesso* abre a janela do cargo (no celular, sobe de baixo): as abas e as ações de
+  cada uma, *Em todas as abas*, *Conta do quiosque* e a prévia do menu. Só o Administrador muda; os outros veem.
+- Embaixo, cria a conta com uma senha temporária, escolhe o cargo e as unidades (o Administrador vê todas).
+- **Cargo:** na lista, o cargo de cada pessoa é uma caixa de escolha (ninguém troca o próprio). Passar para Administrador
+  pede confirmação; sair de Administrador pergunta as unidades. Vale na próxima ação da pessoa, sem precisar sair; o menu
+  novo aparece na próxima tela que ela abrir.
 - **Apagar:** para contas criadas por engano (por exemplo, com e-mail errado). Sem histórico, só confirma. Com histórico
   (engates, movimentações ou transferências), o histórico passa para a outra conta da mesma pessoa, escolhida na hora; o
   Histórico passa a mostrar o nome dela. Quem saiu da empresa deve ser **desativado**, não apagado. Tudo é feito de uma vez
@@ -543,7 +580,8 @@ Quanto chope saiu dos barris e quanto o caixa vendeu entre dois inventários con
 
 ## Funcionários do quiosque
 
-Em cada loja o app fica num celular do quiosque, logado numa conta de **operador** compartilhada. Para saber quem fez
+Em cada loja o app fica num celular do quiosque, logado numa conta compartilhada, de um cargo marcado como
+**Conta do quiosque** (de fábrica, o Operador). Para saber quem fez
 cada ação sem dar login a cada pessoa, a loja cadastra os funcionários e a pessoa toca no próprio nome antes de salvar.
 
 - Tela **Mais > Funcionários** (administrador e gerente): lista da unidade aberta no cabeçalho, cadastro (nome e
@@ -554,14 +592,15 @@ cada ação sem dar login a cada pessoa, a loja cadastra os funcionários e a pe
   alfabética. O último nome usado naquele aparelho nos últimos 30 minutos vem primeiro, destacado, mas ainda precisa ser
   tocado. O botão de confirmar só habilita depois da escolha. O componente é um só, `MC.escolherFuncionario(unitId)` em
   `src/renderer/js/common.js` (`MC.dialog` e `MC.confirm` aceitam `{ funcionario }`).
-- Só contas de **operador** escolhem. Administrador e gerente usam conta pessoal: a ação fica no nome da conta, sem perguntar.
+- Só contas de cargo **Conta do quiosque** escolhem. As outras são pessoais: a ação fica no nome da conta, sem perguntar.
 - Unidade **sem funcionário ativo**: a escolha não aparece (a loja não trava) e o Painel avisa o administrador e o gerente:
   *Cadastre os funcionários de &lt;unidade&gt; em Mais > Funcionários para saber quem fez cada ação.*
-- O servidor confere de novo: operador numa unidade com funcionários ativos precisa mandar um funcionário ativo e
+- O servidor confere de novo: conta do quiosque numa unidade com funcionários ativos precisa mandar um funcionário ativo e
   cadastrado na unidade da ação (no recebimento de transferência, a unidade de destino).
 - **Onde aparece:** a coluna *Quem fez* do Histórico, as movimentações recentes do Painel, o cartão e o histórico de
-  cada torneira (*por …*, *Retirado em … por …*) e as transferências mostram o funcionário; sem funcionário, o nome da
-  conta, como antes. O Histórico tem filtro por funcionário (quem cadastra vê também os desativados).
+  cada torneira (*por …*, *Retirado em … por …*), as transferências, as pesagens e o Relatório de barris mostram o
+  funcionário. Sem funcionário: conta pessoal mostra o nome da conta; conta que hoje é do quiosque mostra *Não informado*
+  (cinza), com *pela conta …* embaixo (no CSV, *Não informado, pela conta …*). Uma regra só no servidor, `quemFez`. O Histórico tem filtro por funcionário (quem cadastra vê também os desativados).
 - **CSV:** o do Histórico mantém *Responsável* (a conta logada) e ganha a coluna *Funcionário*; o do estoque traz o
   funcionário da última ação; o do Relatório de barris, o do engate e o da retirada.
 - Banco: tabelas `funcionarios` e `funcionario_unidades` e as colunas `funcionario_id` (movimentações),
@@ -597,8 +636,8 @@ recria o banco local do zero. `npx supabase stop` desliga o Supabase local.
 
 - Entrada com e-mail e senha forte (8+ caracteres, letras e números); sem senha padrão.
 - 5 tentativas erradas bloqueiam a conta por 15 minutos; também há limite de tentativas por aparelho.
-- A sessão expira após 15 minutos sem uso para administrador e gerente, e após 12 horas para o operador (o celular do
-  quiosque fica o dia todo aberto). Os dois valores são `IDLE_MS` e `IDLE_OPERADOR_MS`, no topo de `src/server/api.js`.
+- A sessão expira após 15 minutos sem uso, e após 12 horas nas contas de cargo *Conta do quiosque* (o celular do
+  quiosque fica o dia todo aberto). Os dois valores são `IDLE_MS` e `IDLE_QUIOSQUE_MS`, no topo de `src/server/api.js`.
   Cada aparelho tem a própria sessão (cookie protegido). As sessões ficam no banco (tabela `sessoes`, só com o hash do
   token), então atualizar o servidor não desloga ninguém. Desativar um usuário ou gerar uma senha temporária derruba as
   sessões dele (apagar também); trocar a própria senha derruba as dos outros aparelhos.

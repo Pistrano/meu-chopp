@@ -8,12 +8,28 @@ const MC = (() => {
   const STATUS_LABELS = { disponivel: "Disponível", em_uso: "Em uso", em_transferencia: "Em transferência", esgotado: "Vazio", recolhido: "Recolhido" };
   const TRANSFER_LABELS = { pendente: "Pendente", confirmada: "Confirmada", cancelada: "Cancelada" };
 
-  /* Permissões de quem está logado (vêm do servidor em auth:me; o MCLayout.init guarda aqui).
-     MC.pode("exportar") no lugar de comparar cargos. O servidor confere de novo em cada ação. */
+  /* Acesso de quem está logado: o do cargo (vem do servidor no session:bootstrap; o MCLayout.init guarda aqui).
+     MC.pode("exportar") ou MC.pode("aba:barris") no lugar de comparar cargos. O servidor confere de novo em cada ação.
+     quiosque: o cargo é de conta compartilhada do quiosque (pergunta "Quem está fazendo?"). */
   let permissoes = [];
-  let cargo = null;
-  const setUser = (user) => { permissoes = (user && user.permissoes) || []; cargo = (user && user.cargo) || null; };
+  let quiosque = false;
+  const setUser = (user) => { permissoes = (user && user.permissoes) || []; quiosque = !!(user && user.quiosque); };
   const pode = (perm) => permissoes.includes(perm);
+
+  /* "Quem fez" (Histórico, Painel, torneiras, transferências, pesagens e relatório de barris). nome: o funcionário ou a
+     conta pessoal; conta: sem funcionário, pela conta compartilhada do quiosque (o servidor manda o campo _conta).
+     Sem funcionário numa conta de quiosque: "Não informado" em cinza e, embaixo, "pela conta X". vazio: o que mostrar
+     sem ninguém (padrão "—"). */
+  function quemFez(nome, conta, { vazio = "—" } = {}) {
+    if (nome) return esc(nome);
+    if (conta) return `<span class="quem-nao-informado">Não informado</span><span class="quem-conta">pela conta ${esc(conta)}</span>`;
+    return `<span class="t-muted">${esc(vazio)}</span>`;
+  }
+  // O mesmo em texto (title, aria-label, ordenação)
+  const quemFezTexto = (nome, conta) => nome || (conta ? `Não informado, pela conta ${conta}` : "");
+  // Dentro de uma frase ("Engatado em 28/12 14:05 por Ana"): " por Ana" ou " · Não informado (pela conta X)"
+  const quemFezPor = (nome, conta) => (nome ? ` por ${esc(nome)}`
+    : conta ? ` · <span class="quem-nao-informado">Não informado</span> <span class="quem-conta-frase">(pela conta ${esc(conta)})</span>` : "");
 
   /* Chama o sistema (processo principal). Lança erro com a mensagem amigável. */
   async function call(channel, payload) {
@@ -261,10 +277,11 @@ const MC = (() => {
   const ULTIMO_FUNC = "bf:ultimoFuncionario";
   const ULTIMO_FUNC_MS = 30 * 60 * 1000;
   async function escolherFuncionario(unitId) {
-    if (cargo !== "operador") return null;
+    if (!quiosque) return null; // conta pessoal: a ação fica no nome da conta
     let lista;
     try { lista = await call("funcionarios:list", { unitId }); } catch (_) { return null; } // sem a lista, o servidor decide
-    if (!lista || !lista.length) return null;
+    lista = (lista || []).filter((f) => f.ativo !== 0); // quem vê a aba Funcionários recebe também os desativados
+    if (!lista.length) return null;
     let ultimo = null;
     try { ultimo = JSON.parse(localStorage.getItem(ULTIMO_FUNC)); } catch (_) { /* sem armazenamento: sem destaque */ }
     const recente = ultimo && Date.now() - ultimo.em < ULTIMO_FUNC_MS ? lista.find((f) => f.id === ultimo.id) : null;
@@ -431,6 +448,6 @@ const MC = (() => {
     OP_LABELS, STATUS_LABELS, TRANSFER_LABELS, setUser, pode, call, esc, chopeLabel, fmtDate, fmtDia, validadeBadge, toast, run,
     fmtLitros, saldoTexto, statusTexto, numeroBR,
     bindPasswordRules, dialog, showSecret, notice, confirm, openOverlay, maskCnpj, escolherFuncionario,
-    rememberFields, sortable, clearRemembered,
+    rememberFields, sortable, clearRemembered, quemFez, quemFezTexto, quemFezPor,
   };
 })();

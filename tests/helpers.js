@@ -49,8 +49,25 @@ const TABELAS = [
   ["transferencias", "id"], ["engates", "id"], ["vendas_itens", "id"], ["importacoes_vendas", "id"], ["produtos_teknisa", "id"],
   ["barris", "id"], ["torneiras", "id"], ["usuario_unidades", "usuario_id"], ["funcionario_unidades", "funcionario_id"],
   ["funcionarios", "id"], ["custos_chope", "id"], ["chopes", "id"], ["estilos", "id"], ["tamanhos_barril", null],
-  ["usuarios", "id"], ["unidades", "id"],
+  ["usuarios", "id"], ["cargos", null], ["unidades", "id"],
 ];
+/* Cargos: só os três de fábrica, com o acesso da instalação (o mesmo do SQL 20261228000000_acesso_por_cargo.sql) */
+const ACESSO_OPERADOR = ["aba:dashboard", "aba:barris", "barris:cadastrar", "barris:recolher", "aba:torneiras", "torneiras:engatar",
+  "aba:historico", "aba:catalogo", "aba:relatorio", "aba:perdas", "aba:transferencias", "transferencias:enviar", "aba:pesagem", "pesagem:pesar"];
+const CARGOS_INICIAIS = {
+  admin: { acesso: [...ACESSO_OPERADOR, "torneiras:horario", "auditoria", "catalogo:editar", "pesagem:taras", "aba:vendas", "vendas",
+    "aba:funcionarios", "funcionarios", "aba:quiosques", "unidades", "aba:usuarios", "usuarios", "dinheiro", "exportar"], quiosque: false },
+  gerente: { acesso: [...ACESSO_OPERADOR, "torneiras:horario", "catalogo:editar", "pesagem:taras", "aba:vendas", "vendas",
+    "aba:funcionarios", "funcionarios", "dinheiro"], quiosque: false },
+  operador: { acesso: ACESSO_OPERADOR, quiosque: true },
+};
+async function restaurarCargos() {
+  let r = await banco().from("cargos").delete().is("base", null);
+  for (const [base, c] of Object.entries(CARGOS_INICIAIS)) {
+    if (!r.error) r = await banco().from("cargos").update({ acesso: c.acesso, quiosque: c.quiosque, atualizado_por: null }).eq("base", base);
+  }
+  if (r.error) throw new Error(`Não foi possível restaurar os cargos do banco local: ${r.error.message}`);
+}
 /* Tamanhos de barril: voltam aos três da migration (20, 30 e 50 L, ativos), sem os criados nos testes */
 const TAMANHOS_INICIAIS = [{ litros: 20, prefixo_codigo: "BA2" }, { litros: 30, prefixo_codigo: "BA3" }, { litros: 50, prefixo_codigo: "BA5" }];
 async function restaurarTamanhos() {
@@ -63,6 +80,7 @@ async function restaurarTamanhos() {
 async function limparBanco() {
   for (const [tabela, coluna] of TABELAS) {
     if (tabela === "tamanhos_barril") { await restaurarTamanhos(); continue; }
+    if (tabela === "cargos") { await restaurarCargos(); continue; }
     const { error } = await banco().from(tabela).delete().not(coluna, "is", null);
     if (error) throw new Error(`Não foi possível limpar a tabela ${tabela} do banco local: ${error.message}`);
   }
@@ -156,9 +174,10 @@ async function setupAdmin(base, { nome = "Eduardo", email = "eduardo@barrilfacil
   return admin;
 }
 
-/* Cria um usuário pelo administrador e faz o primeiro acesso dele (senha final: SenhaForte123) */
-async function makeUser(base, admin, { nome, email, cargo, unidadeIds }) {
-  const { senha } = await admin.ok("users:create", { nome, email, cargo, unidadeIds });
+/* Cria um usuário pelo administrador e faz o primeiro acesso dele (senha final: SenhaForte123).
+   cargo: o de fábrica pelo nome (admin, gerente, operador); cargoId: qualquer cargo (os criados em cargos:create). */
+async function makeUser(base, admin, { nome, email, cargo, cargoId, unidadeIds }) {
+  const { senha } = await admin.ok("users:create", { nome, email, cargo, cargoId, unidadeIds });
   const c = client(base);
   await c.ok("auth:login", { identifier: email, password: senha });
   await c.ok("auth:completeProfile", { nova: "SenhaForte123" });

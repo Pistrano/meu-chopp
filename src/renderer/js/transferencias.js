@@ -14,11 +14,14 @@
   let preselect = Number(new URLSearchParams(location.search).get("barril")) || null; // "Transferir" da aba Barris
   const allUnits = await MC.call("units:all");
 
-  const canAct = (unitId) => ctx.units.some((u) => u.id === unitId); // quiosques liberados para este usuário
+  // Enviar, confirmar e cancelar: quem tem transferencias:enviar, nos quiosques liberados para ele (sem a ação, a tela só mostra)
+  const envia = MC.pode("transferencias:enviar");
+  if (!envia) document.getElementById("leitorEnvio").closest(".panel").hidden = true;
+  const canAct = (unitId) => envia && ctx.units.some((u) => u.id === unitId);
 
   let transfers = [];
   const sorter = MC.sortable(document.querySelector(".table-card table"), {
-    0: (t) => t.codigo, 1: (t) => t.origem, 2: (t) => t.solicitante, 3: (t) => t.criado_em, 4: (t) => MC.TRANSFER_LABELS[t.status],
+    0: (t) => t.codigo, 1: (t) => t.origem, 2: (t) => MC.quemFezTexto(t.solicitante, t.solicitante_conta), 3: (t) => t.criado_em, 4: (t) => MC.TRANSFER_LABELS[t.status],
   }, { key: "transferencias", onChange: () => renderTable() });
 
   /* ---------- Barris para enviar ---------- */
@@ -162,11 +165,11 @@
           if (t.status === "pendente") {
             if (t.destino_id === ctx.unitId && canAct(t.destino_id)) act += `<button class="btn-ghost" data-act="confirm" data-id="${t.id}">Confirmar recebimento</button>`;
             if (t.origem_id === ctx.unitId && canAct(t.origem_id)) act += `<button class="btn-ghost btn-ghost--danger" data-act="cancel" data-id="${t.id}">Cancelar</button>`;
-          } else if (t.recebedor) act = `<span class="t-muted">Recebido por ${MC.esc(t.recebedor)}</span>`;
+          } else if (t.recebedor || t.recebedor_conta) act = `<span class="t-muted">Recebido${MC.quemFezPor(t.recebedor, t.recebedor_conta)}</span>`;
           return `<tr>
             <td><span class="t-strong">#${MC.esc(t.codigo)}</span><br><span class="t-muted">${MC.esc(MC.chopeLabel(t))}</span></td>
             <td>${MC.esc(t.origem)} → ${MC.esc(t.destino)}</td>
-            <td>${MC.esc(t.solicitante)}</td><td>${MC.fmtDate(t.criado_em)}</td>
+            <td>${MC.quemFez(t.solicitante, t.solicitante_conta)}</td><td>${MC.fmtDate(t.criado_em)}</td>
             <td><span class="op-badge op-badge--${t.status}">${MC.TRANSFER_LABELS[t.status]}</span></td>
             <td><div class="row-actions">${act}</div></td></tr>`;
         }).join("")

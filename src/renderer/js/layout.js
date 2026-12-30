@@ -4,7 +4,8 @@
    ========================================================== */
 const MCLayout = (() => {
   /* principal: true = aba fixa no topo. O resto fica no botão "Mais" (toda tela nova entra lá por padrão).
-     short: rótulo da barra inferior no celular. perm: só quem tem a permissão vê (e abre a tela). */
+     short: rótulo da barra inferior no celular. perm: só quem tem a permissão vê (e abre a tela): cada aba é marcada
+     no cargo, na tela Usuários ("aba:" + id; a lista de abas e ações fica em ACESSO_ABAS, em src/server/api.js). */
   const NAV = [
     { id: "dashboard", label: "Painel", href: "dashboard.html", principal: true },
     { id: "barris", label: "Barris", href: "barris.html", principal: true },
@@ -15,11 +16,13 @@ const MCLayout = (() => {
     { id: "perdas", label: "Relatório de perdas", href: "relatorio-perdas.html" },
     { id: "transferencias", label: "Transferências", href: "transferencias.html" },
     { id: "pesagem", label: "Pesagem", href: "pesagem.html" },
-    { id: "vendas", label: "Vendas", href: "vendas-teknisa.html", perm: "vendas" },
-    { id: "funcionarios", label: "Funcionários", href: "funcionarios.html", perm: "funcionarios" },
-    { id: "quiosques", label: "Unidades", href: "quiosques.html", perm: "unidades" },
-    { id: "usuarios", label: "Usuários", href: "usuarios.html", perm: "usuarios" },
-  ];
+    { id: "vendas", label: "Vendas", href: "vendas-teknisa.html" },
+    { id: "funcionarios", label: "Funcionários", href: "funcionarios.html" },
+    { id: "quiosques", label: "Unidades", href: "quiosques.html" },
+    { id: "usuarios", label: "Usuários", href: "usuarios.html" },
+  ].map((n) => ({ ...n, perm: `aba:${n.id}` }));
+  // A primeira aba que o cargo vê (o Painel, quando ele está marcado): para onde vai quem abre uma aba que não é dele
+  const inicio = () => (NAV.find((n) => MC.pode(n.perm)) || NAV[0]).href;
   const SEM_UNIDADE = ["usuarios", "quiosques", "catalogo"]; // telas que funcionam sem unidade liberada
 
   const ICON_PIN = '<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 22s7-7.58 7-12A7 7 0 0 0 5 10c0 4.42 7 12 7 12z"/><circle cx="12" cy="10" r="2.5"/></svg>';
@@ -82,7 +85,7 @@ const MCLayout = (() => {
     const nav = buildNav(pageId);
 
     document.getElementById("appHeader").innerHTML = `
-      <a class="brand-logo" href="dashboard.html" title="Ir para o Painel">
+      <a class="brand-logo" href="${inicio()}" title="${MC.pode("aba:dashboard") ? "Ir para o Painel" : "Ir para o início"}">
         <img src="assets/icon-64.png" width="32" height="32" alt="">
         <span class="brand-name">BarrilFacil</span>
       </a>
@@ -151,7 +154,7 @@ const MCLayout = (() => {
     });
   }
 
-  /* Encerra a sessão depois do tempo sem uso que o servidor informa (15 min; 12 h na conta de operador do
+  /* Encerra a sessão depois do tempo sem uso que o servidor informa (15 min; 12 h na conta compartilhada do
      celular do quiosque); enquanto há atividade, avisa o sistema (ping) */
   function watchInactivity() {
     const IDLE_MS = ctx.user.inatividadeMs || 15 * 60 * 1000;
@@ -296,7 +299,7 @@ const MCLayout = (() => {
     MC.setUser(ctx.user);
     mostrarFaixa(dados.config);
     const tela = NAV.find((n) => n.id === pageId);
-    if (tela && tela.perm && !MC.pode(tela.perm)) { window.location.href = "dashboard.html"; return null; }
+    if (tela && tela.perm && !MC.pode(tela.perm)) { window.location.replace(inicio()); return null; }
     // Botões que dependem de permissão (ex.: data-perm="exportar") somem para quem não tem
     document.querySelectorAll("[data-perm]").forEach((el) => { if (!MC.pode(el.dataset.perm)) el.remove(); });
 
